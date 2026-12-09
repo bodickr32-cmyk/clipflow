@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import com.clipflow.app.ClipflowApp
+import com.clipflow.app.data.AccountKind
 import com.clipflow.app.data.ClipStatus
 
 /**
@@ -28,19 +29,21 @@ class PostActivity : Activity() {
         }
         NotificationManagerCompat.from(this).cancel(clip.id.hashCode())
         val account = store.account(clip.accountOpenId)
+        val who = account?.displayName?.let { " · аккаунт @$it" } ?: ""
         try {
-            val auto = AutoPostService.arm(clip.id, clip.caption)
+            // Auto-posting: the service checks/switches the TikTok account and posts, one clip at a time.
+            val handle = account?.takeIf { it.kind == AccountKind.APP }?.displayName
+            if (AutoPostService.enqueue(clip.id, clip.caption, Uri.parse(clip.uri), handle)) {
+                Toast.makeText(this, "Публикую в TikTok$who — не трогайте экран", Toast.LENGTH_LONG).show()
+                finish(); return
+            }
             openInTikTok(this, Uri.parse(clip.uri), clip.caption)
             store.updateClip(clip.id) { it.copy(status = ClipStatus.SENT, error = null) }
             account?.let { store.upsertAccount(it.copy(uploads = it.uploads + 1)) }
-            val who = account?.displayName?.let { " · аккаунт @$it" } ?: ""
             Toast.makeText(
                 this,
-                when {
-                    auto -> "Публикую в TikTok$who — не трогайте экран"
-                    clip.caption.isBlank() -> "Открываю TikTok$who"
-                    else -> "Подпись скопирована — вставьте её в TikTok$who"
-                },
+                if (clip.caption.isBlank()) "Открываю TikTok — переключитесь на$who"
+                else "Подпись скопирована — вставьте её в TikTok$who",
                 Toast.LENGTH_LONG,
             ).show()
         } catch (e: Exception) {

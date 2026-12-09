@@ -59,8 +59,8 @@ fun AccountsScreen(state: AppState, onAddAccount: () -> Unit, loggingIn: Boolean
                 .border(1.dp, C.Line, RoundedCornerShape(16.dp)),
         ) { Text("+ Добавить аккаунт", color = C.Text) }
         Text(
-            "Входить никуда не нужно: в назначенное время Clipflow пришлёт уведомление и откроет ролик " +
-                "в приложении TikTok. Перед публикацией переключитесь в TikTok на нужный аккаунт.",
+            "Войдите во все аккаунты в приложении TikTok (Профиль → имя сверху → «Добавить аккаунт»). " +
+                "С автопубликацией Clipflow сам определит, какой аккаунт открыт, переключится на нужный и опубликует ролик.",
             style = MaterialTheme.typography.bodySmall,
         )
         TextButton(onClick = onAddAccount, enabled = !loggingIn) {
@@ -83,8 +83,12 @@ private fun AddAccountDialog(onDismiss: () -> Unit) {
         title = { Text("Аккаунт TikTok") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Имя аккаунта — чтобы помнить, куда публиковать ролик.", style = MaterialTheme.typography.bodySmall)
-                Field(name, { name = it }, "@имя", Modifier.fillMaxWidth())
+                Text(
+                    "@ник точно как в профиле TikTok. Перед публикацией Clipflow проверит, какой аккаунт открыт " +
+                        "в TikTok, и сам переключится на этот. В аккаунт нужно один раз войти в приложении TikTok.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Field(name, { name = it }, "@ник", Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
