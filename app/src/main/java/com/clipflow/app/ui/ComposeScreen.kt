@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,7 +77,7 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
     var selected by rememberSaveable { mutableStateOf(state.accounts.map { it.openId }.take(1)) }
     var whenMs by rememberSaveable { mutableLongStateOf(0L) } // 0 = right away
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             videoUri = uri.toString()
@@ -99,7 +100,7 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
                 Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(22.dp))
                     .background(Brush.linearGradient(listOf(Color(0xFF2B2450), Color(0xFF151821))))
                     .border(1.dp, Color(0xFF3A3F4C), RoundedCornerShape(22.dp))
-                    .clickable { picker.launch(arrayOf("video/*")) },
+                    .clickable { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {

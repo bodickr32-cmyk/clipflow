@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -230,7 +231,7 @@ private fun views(n: Long) = when {
 private fun SourcesCard(state: AppState) {
     val ctx = LocalContext.current
     var url by rememberSaveable { mutableStateOf("") }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
         uris.forEach { Maker.addFile(ctx, it) }
     }
     Card {
@@ -248,7 +249,7 @@ private fun SourcesCard(state: AppState) {
         }
         state.sources.forEach { SourceRow(it) }
         Row {
-            TextButton(onClick = { pick.launch(arrayOf("video/*")) }, enabled = !Maker.busy) { Text("+ файлы", color = C.Text) }
+            TextButton(onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }, enabled = !Maker.busy) { Text("+ файлы", color = C.Text) }
             Spacer(Modifier.weight(1f))
             if (state.sources.isNotEmpty()) {
                 TextButton(onClick = { Maker.clearSources(ctx) }, enabled = !Maker.busy) { Text("очистить", color = C.Muted) }
@@ -278,7 +279,7 @@ private fun SourceRow(s: Source) {
 private fun SettingsCard(m: MakerSettings) {
     val store = ClipflowApp.instance.store
     fun set(change: (MakerSettings) -> MakerSettings) = store.update { it.copy(maker = change(it.maker)) }
-    val banner = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    val banner = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
             runCatching {
                 ClipflowApp.instance.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -298,7 +299,7 @@ private fun SettingsCard(m: MakerSettings) {
                 Text("Баннер", style = MaterialTheme.typography.bodySmall)
                 Text(if (m.bannerUri.isBlank()) "нет" else "картинка выбрана", color = if (m.bannerUri.isBlank()) C.Muted else C.Lime)
             }
-            OutlinedButton(onClick = { banner.launch(arrayOf("image/*")) }) { Text(if (m.bannerUri.isBlank()) "Выбрать" else "Заменить") }
+            OutlinedButton(onClick = { banner.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text(if (m.bannerUri.isBlank()) "Выбрать" else "Заменить") }
             if (m.bannerUri.isNotBlank()) {
                 IconButton(onClick = { set { it.copy(bannerUri = "") } }) { Icon(Icons.Rounded.Close, contentDescription = "Убрать баннер", tint = C.Muted) }
             }
