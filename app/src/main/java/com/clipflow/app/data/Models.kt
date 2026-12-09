@@ -104,6 +104,12 @@ data class MakerSettings(
     val bannerPos: BannerPos = BannerPos.BOTTOM,
     /** banner width as a share of the clip width */
     val bannerWidth: Float = 0.8f,
+    /** YouTube search: last query, only Creative Commons videos, shortest video worth cutting (minutes) */
+    val searchQuery: String = "",
+    val ccOnly: Boolean = true,
+    val minMinutes: Int = 10,
+    /** autopilot: how many found videos to download before cutting */
+    val autoTake: Int = 2,
 )
 
 @Serializable

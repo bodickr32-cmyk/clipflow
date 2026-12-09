@@ -56,6 +56,43 @@ object YtDownload {
         return File(path)
     }
 
+    data class Found(val id: String, val title: String, val durationSec: Long, val channel: String, val views: Long) {
+        val url get() = "https://www.youtube.com/watch?v=$id"
+        val thumb get() = "https://i.ytimg.com/vi/$id/mqdefault.jpg"
+    }
+
+    /**
+     * YouTube search (no API key: yt-dlp reads the results page). [ccOnly] keeps only videos whose authors
+     * allow reuse (Creative Commons); [minSec] drops short videos that are not worth cutting.
+     */
+    fun search(ctx: Context, query: String, ccOnly: Boolean, minSec: Long, proxy: ProxySettings, limit: Int = 30): List<Found> {
+        init(ctx)
+        updateOnce(ctx)
+        val q = URLEncoder.encode(query.trim(), "UTF-8")
+        // sp=EgIwAQ%3D%3D is YouTube's own "Creative Commons" filter.
+        val url = "https://www.youtube.com/results?search_query=$q" + if (ccOnly) "&sp=EgIwAQ%253D%253D" else ""
+        val req = YoutubeDLRequest(url)
+            .addOption("--flat-playlist")
+            .addOption("--playlist-end", limit)
+            .addOption("--print", "%(id)s\t%(title)s\t%(duration)s\t%(channel)s\t%(view_count)s")
+        proxyUrl(proxy)?.let { req.addOption("--proxy", it) }
+        val resp = try {
+            YoutubeDL.getInstance().execute(req)
+        } catch (e: Exception) {
+            throw IllegalStateException(explain(e.message.orEmpty()))
+        }
+        return resp.out.lines().mapNotNull { line ->
+            val f = line.split('\t')
+            if (f.size < 5 || f[0].length != 11) return@mapNotNull null
+            Found(
+                id = f[0], title = f[1],
+                durationSec = f[2].toDoubleOrNull()?.toLong() ?: 0,
+                channel = f[3].takeIf { it != "NA" }.orEmpty(),
+                views = f[4].toLongOrNull() ?: 0,
+            )
+        }.filter { it.durationSec == 0L || it.durationSec >= minSec } // live/unknown length: keep, the user decides
+    }
+
     private fun proxyUrl(p: ProxySettings): String? {
         if (!p.enabled || p.host.isBlank()) return null
         val scheme = if (p.type == ProxyType.SOCKS) "socks5" else "http"

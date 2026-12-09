@@ -39,6 +39,10 @@ object Maker {
     /** bumps whenever the clip folder changes, so the grid reloads */
     var outputsVersion by mutableIntStateOf(0); private set
 
+    /** last YouTube search */
+    var found by mutableStateOf(emptyList<YtDownload.Found>()); private set
+    var searching by mutableStateOf(false); private set
+
     private var job: Job? = null
     private var dlProcess: String? = null
     /** loudness per source id (decoding a 40-min track takes a while; keep it for repeat runs) */
@@ -59,13 +63,63 @@ object Maker {
 
     // ---------- sources ----------
 
-    fun addYoutube(ctx: Context, url: String) = run("Скачиваю с YouTube") {
+    fun addYoutube(ctx: Context, url: String) = run("Скачиваю с YouTube") { downloadOne(ctx, url) }
+
+    private suspend fun downloadOne(ctx: Context, url: String) {
         val id = UUID.randomUUID().toString().also { dlProcess = it }
         val file = withContext(Dispatchers.IO) {
             YtDownload.download(ctx, url, sourcesDir(ctx), store.current.proxy, id) { p -> scope.launch { progress = p } }
         }
         dlProcess = null
         addSource(ctx, Uri.fromFile(file), file.nameWithoutExtension.substringBeforeLast(" [").ifBlank { file.name })
+    }
+
+    // ---------- YouTube search / autopilot ----------
+
+    private suspend fun searchNow(ctx: Context): List<YtDownload.Found> {
+        val m = store.current.maker
+        if (m.searchQuery.isBlank()) throw IllegalStateException("Введите, что искать на YouTube")
+        val have = store.current.sources.map { it.title }.toSet()
+        return withContext(Dispatchers.IO) {
+            YtDownload.search(ctx, m.searchQuery, m.ccOnly, m.minMinutes * 60L, store.current.proxy)
+        }.filterNot { f -> have.any { it.startsWith(f.title.take(40)) } }
+            .also { found = it }
+    }
+
+    fun search(ctx: Context) {
+        if (busy || searching) return
+        searching = true; error = null
+        scope.launch {
+            try {
+                if (searchNow(ctx).isEmpty()) error = "Ничего не нашлось — измените запрос" +
+                    if (store.current.maker.ccOnly) " или выключите «Только Creative Commons»" else ""
+            } catch (e: Exception) {
+                error = e.message
+            } finally { searching = false }
+        }
+    }
+
+    /** Downloads the chosen search results into the sources, one by one. */
+    fun downloadFound(ctx: Context, picks: List<YtDownload.Found>) = run("Скачиваю") {
+        for ((i, f) in picks.withIndex()) {
+            stage = "Скачиваю ${i + 1}/${picks.size}: ${f.title.take(40)}"
+            downloadOne(ctx, f.url)
+            found = found - f
+        }
+        stage = "Скачано: ${picks.size}"
+    }
+
+    /** Autopilot: search → download the most-watched [MakerSettings.autoTake] results → cut [count] clips. */
+    fun autopilot(ctx: Context, count: Int) = run("Ищу на YouTube") {
+        val take = searchNow(ctx).sortedByDescending { it.views }.take(store.current.maker.autoTake)
+        if (take.isEmpty()) throw IllegalStateException("Ничего подходящего не нашлось — измените запрос")
+        for ((i, f) in take.withIndex()) {
+            stage = "Скачиваю ${i + 1}/${take.size}: ${f.title.take(40)}"
+            progress = 0f
+            downloadOne(ctx, f.url)
+            found = found - f
+        }
+        makeClips(ctx, count)
     }
 
     fun addFile(ctx: Context, uri: Uri) = run("Добавляю видео") {
@@ -106,7 +160,9 @@ object Maker {
     // ---------- making clips ----------
 
     /** Cuts [count] clips spread over all sources (round-robin), each at the best moment not used before. */
-    fun generate(ctx: Context, count: Int) = run("Ищу лучшие моменты") {
+    fun generate(ctx: Context, count: Int) = run("Ищу лучшие моменты") { makeClips(ctx, count) }
+
+    private suspend fun makeClips(ctx: Context, count: Int) {
         val settings = store.current.maker
         val sources = store.current.sources
         if (sources.isEmpty()) throw IllegalStateException("Добавьте видео: ссылку YouTube или файл")

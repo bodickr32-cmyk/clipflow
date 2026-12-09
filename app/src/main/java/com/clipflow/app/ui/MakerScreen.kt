@@ -30,6 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -88,6 +93,7 @@ fun MakerScreen(state: AppState, onQueue: (List<String>) -> Unit) {
         item(span = { GridItemSpan(3) }) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Нарезка", style = MaterialTheme.typography.headlineMedium)
+                SearchCard(state)
                 SourcesCard(state)
                 SettingsCard(state.maker)
                 MakeCard(state)
@@ -108,6 +114,116 @@ fun MakerScreen(state: AppState, onQueue: (List<String>) -> Unit) {
         }
         items(outputs, key = { it.path + it.lastModified() }) { f -> OutputTile(f, onQueue) }
     }
+}
+
+/** YouTube search → pick videos (or autopilot: take the top ones and cut right away). */
+@Composable
+private fun SearchCard(state: AppState) {
+    val ctx = LocalContext.current
+    val store = ClipflowApp.instance.store
+    val m = state.maker
+    fun set(change: (MakerSettings) -> MakerSettings) = store.update { it.copy(maker = change(it.maker)) }
+    var query by rememberSaveable { mutableStateOf(m.searchQuery) }
+    var picked by remember { mutableStateOf(setOf<String>()) }
+    val found = Maker.found
+
+    Card {
+        Text("Поиск на YouTube", fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Field(query, { query = it }, "Что искать, напр. fortnite gameplay", Modifier.weight(1f))
+            IconButton(
+                onClick = { set { it.copy(searchQuery = query.trim()) }; picked = emptySet(); Maker.search(ctx) },
+                enabled = query.isNotBlank() && !Maker.busy && !Maker.searching,
+            ) {
+                if (Maker.searching) CircularProgressIndicator(Modifier.size(20.dp), color = C.Lime, strokeWidth = 2.dp)
+                else Icon(Icons.Rounded.Search, contentDescription = "Найти", tint = C.Lime)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Только Creative Commons", style = MaterialTheme.typography.bodyMedium)
+                Text("авторы разрешили переиспользовать — меньше риск страйков", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(
+                checked = m.ccOnly, onCheckedChange = { v -> set { it.copy(ccOnly = v) } },
+                colors = SwitchDefaults.colors(checkedTrackColor = C.Lime, checkedThumbColor = C.Bg),
+            )
+        }
+        Text("Видео не короче", style = MaterialTheme.typography.bodySmall)
+        Chips(listOf(0, 5, 10, 20, 40), m.minMinutes, { if (it == 0) "любые" else "$it мин" }) { v -> set { it.copy(minMinutes = v) } }
+
+        found.take(15).forEach { f ->
+            val on = f.id in picked
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(if (on) C.LimeSoft else C.Bg)
+                    .clickable { picked = if (on) picked - f.id else picked + f.id }
+                    .padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NetThumb(f.thumb, Modifier.width(96.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(f.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        listOfNotNull(
+                            f.channel.ifBlank { null },
+                            if (f.durationSec > 0) duration(f.durationSec * 1000) else null,
+                            if (f.views > 0) views(f.views) else null,
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (found.isNotEmpty()) {
+            OutlinedButton(
+                onClick = { Maker.downloadFound(ctx, found.filter { it.id in picked }); picked = emptySet() },
+                enabled = picked.isNotEmpty() && !Maker.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (picked.isEmpty()) "Отметьте видео, чтобы скачать" else "Скачать в исходники (${picked.size})") }
+        }
+
+        Text("Автопилот: найти, скачать самые просматриваемые и нарезать", style = MaterialTheme.typography.bodySmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Брать видео:", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.width(8.dp))
+            Chips(listOf(1, 2, 3, 5), m.autoTake, { "$it" }) { v -> set { it.copy(autoTake = v) } }
+        }
+        Button(
+            onClick = {
+                set { it.copy(searchQuery = query.trim()) }
+                Maker.autopilot(ctx, m.count)
+            },
+            enabled = query.isNotBlank() && !Maker.busy && !Maker.searching,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = C.Violet, contentColor = C.Bg, disabledContainerColor = C.Surface2),
+        ) { Text("Найти и нарезать ${m.count}", fontWeight = FontWeight.Bold) }
+    }
+}
+
+/** Small network image (YouTube thumbnails), through the app's HTTP client and proxy. */
+@Composable
+private fun NetThumb(url: String, modifier: Modifier) {
+    val bmp by produceState<Bitmap?>(null, url) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                ClipflowApp.instance.http.client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
+                    if (r.isSuccessful) android.graphics.BitmapFactory.decodeStream(r.body.byteStream()) else null
+                }
+            }.getOrNull()
+        }
+    }
+    Box(modifier.background(C.Surface2), contentAlignment = Alignment.Center) {
+        bmp?.let { Image(it.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+    }
+}
+
+private fun views(n: Long) = when {
+    n >= 1_000_000 -> "%.1f млн просм.".format(n / 1_000_000.0)
+    n >= 1_000 -> "${n / 1000} тыс. просм."
+    else -> "$n просм."
 }
 
 @Composable
