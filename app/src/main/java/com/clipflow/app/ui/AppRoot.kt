@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -43,7 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 
-enum class Tab { Queue, Accounts, Settings }
+enum class Tab { Queue, Maker, Accounts, Settings }
 
 @Composable
 fun AppRoot(onAddAccount: () -> Unit, loggingIn: Boolean) {
@@ -51,6 +52,7 @@ fun AppRoot(onAddAccount: () -> Unit, loggingIn: Boolean) {
     val state by store.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(Tab.Queue) }
     var composing by rememberSaveable { mutableStateOf(false) }
+    var preset by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { UpdateState.check(ctx, scope, quiet = true) }
@@ -58,12 +60,13 @@ fun AppRoot(onAddAccount: () -> Unit, loggingIn: Boolean) {
 
     Box(Modifier.fillMaxSize().background(C.Bg).statusBarsPadding()) {
         if (composing) {
-            ComposeScreen(state = state, onClose = { composing = false })
+            ComposeScreen(state = state, preset = preset, onClose = { composing = false; preset = emptyList() })
         } else {
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f)) {
                     when (tab) {
                         Tab.Queue -> QueueScreen(state, onOpenAccounts = { tab = Tab.Accounts })
+                        Tab.Maker -> MakerScreen(state, onQueue = { preset = it; composing = true })
                         Tab.Accounts -> AccountsScreen(state, onAddAccount, loggingIn)
                         Tab.Settings -> SettingsScreen(state)
                     }
@@ -75,7 +78,7 @@ fun AppRoot(onAddAccount: () -> Unit, loggingIn: Boolean) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     NavItem("Очередь", Icons.Rounded.ViewAgenda, tab == Tab.Queue) { tab = Tab.Queue }
-                    NavItem("Аккаунты", Icons.Rounded.People, tab == Tab.Accounts) { tab = Tab.Accounts }
+                    NavItem("Нарезка", Icons.Rounded.ContentCut, tab == Tab.Maker) { tab = Tab.Maker }
                     Box(
                         Modifier.size(56.dp).clip(CircleShape).background(C.Lime)
                             .semantics { contentDescription = "Добавить ролик" },
@@ -85,6 +88,7 @@ fun AppRoot(onAddAccount: () -> Unit, loggingIn: Boolean) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = C.Bg, modifier = Modifier.size(28.dp))
                         }
                     }
+                    NavItem("Аккаунты", Icons.Rounded.People, tab == Tab.Accounts) { tab = Tab.Accounts }
                     NavItem("Настройки", Icons.Rounded.Settings, tab == Tab.Settings) { tab = Tab.Settings }
                 }
             }

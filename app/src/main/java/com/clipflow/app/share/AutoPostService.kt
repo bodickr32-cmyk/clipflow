@@ -1,9 +1,11 @@
 package com.clipflow.app.share
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
@@ -12,7 +14,12 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.clipflow.app.ClipflowApp
+import com.clipflow.app.R
 import com.clipflow.app.data.ClipStatus
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -21,6 +28,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
  *  1. opens TikTok → Profile and reads the active @handle;
  *  2. if it's not the clip's account, opens the account switcher and taps the right one;
  *  3. hands TikTok the video, taps "Next", writes the caption, taps "Post".
+ * Posting steps are chosen by what is on the screen right now (not by a fixed order), so a stray
+ * "back" or a slow screen doesn't derail it. A step that makes no progress for 20 s fails
+ * with a notification listing the buttons it saw, so the cause is visible.
  * It acts only while a Clipflow post is in progress and only inside the TikTok app.
  */
 class AutoPostService : AccessibilityService() {
@@ -34,7 +44,7 @@ class AutoPostService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (active == null) return
         main.removeCallbacks(tick)
-        main.postDelayed(tick, 700)
+        main.postDelayed(tick, 400)
     }
 
     // ---------- queue ----------
@@ -59,119 +69,141 @@ class AutoPostService : AccessibilityService() {
         store.updateClip(p.clipId) { it.copy(status = status, error = error) }
         if (status == ClipStatus.PUBLISHED) {
             store.clip(p.clipId)?.accountOpenId?.let(store::account)?.let { store.upsertAccount(it.copy(uploads = it.uploads + 1)) }
+        } else if (error != null) {
+            notifyError(p, error)
         }
         // Let TikTok settle before the next clip.
-        main.postDelayed({ startNext() }, 3000)
+        main.postDelayed({ startNext() }, 2000)
+    }
+
+    private fun fail(p: Pending, why: String, root: AccessibilityNodeInfo?) {
+        val seen = root?.let { visibleLabels(it) }.orEmpty()
+        val tail = if (seen.isEmpty()) "" else "\nНа экране: " + seen.joinToString(" · ")
+        finish(p, ClipStatus.FAILED, why + tail)
     }
 
     private fun openTikTok(p: Pending) {
-        val pkg = PostActivity.tiktokPackage(this)
-            ?: return finish(p, ClipStatus.FAILED, "Приложение TikTok не установлено")
-        val launch = packageManager.getLaunchIntentForPackage(pkg)
-            ?: return finish(p, ClipStatus.FAILED, "Не удалось открыть TikTok")
+        val pkg = PostActivity.tiktokPackage(this) ?: return fail(p, "Приложение TikTok не установлено", null)
+        val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return fail(p, "Не удалось открыть TikTok", null)
         startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        p.stage = Stage.PROFILE
-        p.lastActionAt = System.currentTimeMillis()
+        p.moveTo(Stage.PROFILE)
     }
 
     private fun share(p: Pending) {
         runCatching { PostActivity.openInTikTok(this, p.uri, p.caption) }
-            .onFailure { return finish(p, ClipStatus.FAILED, "Не удалось открыть TikTok: ${it.message}") }
+            .onFailure { return fail(p, "Не удалось открыть TikTok: ${it.message}", null) }
         ClipflowApp.instance.store.updateClip(p.clipId) { it.copy(status = ClipStatus.SENT) }
-        p.stage = Stage.EDIT
-        p.lastActionAt = System.currentTimeMillis()
+        p.moveTo(Stage.POSTING)
     }
 
-    // ---------- the state machine, driven by TikTok's screen changes ----------
+    // ---------- the state machine ----------
 
     private fun step() {
         val p = active ?: return
         val now = System.currentTimeMillis()
-        if (now - p.startedAt > TIMEOUT_MS) {
-            return finish(
-                p, if (p.stage >= Stage.EDIT) ClipStatus.SENT else ClipStatus.FAILED,
-                "Автопубликация не успела (этап: ${p.stage.label}) — проверьте TikTok",
-            )
-        }
-        val root = rootInActiveWindow ?: return reschedule()
-        if (root.packageName?.toString() !in PostActivity.TIKTOK_PACKAGES) return reschedule()
-        if (now - p.lastActionAt < 1800) return reschedule()
+        val root = rootInActiveWindow
+        if (now - p.startedAt > TIMEOUT_MS) return fail(p, "Автопубликация не успела за ${TIMEOUT_MS / 60000} мин (этап: ${p.stage.label})", root)
+        if (now - p.stageSince > STALL_MS) return fail(p, "Застряло на этапе «${p.stage.label}»", root)
+        if (root == null || root.packageName?.toString() !in PostActivity.TIKTOK_PACKAGES) return reschedule()
+        if (now < p.waitUntil) return reschedule()
 
         when (p.stage) {
-            Stage.PROFILE -> {
-                val current = currentHandle(root)
-                if (current == null) {
-                    // Not on the profile yet: tap the "Profile" tab.
-                    find(root, PROFILE_TAB)?.let { click(it) }
-                    p.lastActionAt = now
-                } else if (current.equals(p.handle, ignoreCase = true)) {
-                    share(p)
-                } else if (p.switchTries >= 3) {
-                    return finish(p, ClipStatus.FAILED, "В TikTok открыт @$current, не удалось переключиться на @${p.handle} — переключитесь вручную")
-                } else {
-                    p.switchTries++
-                    val switcher = find(root, SWITCH) ?: topTitle(root)
-                    if (switcher != null) { click(switcher); p.stage = Stage.PICK }
-                    p.lastActionAt = now
-                }
-            }
-            Stage.PICK -> {
-                val target = findAccount(root, p.handle!!)
-                if (target != null) {
-                    click(target)
-                    p.stage = Stage.PROFILE
-                    p.lastActionAt = now + 2500 // switching reloads TikTok
-                } else {
-                    // Sheet didn't open or the account isn't signed in on this phone.
-                    if (now - p.lastActionAt > 6000) {
-                        if (p.switchTries >= 3) {
-                            return finish(p, ClipStatus.FAILED, "Аккаунта @${p.handle} нет в списке аккаунтов TikTok на этом телефоне — войдите в него в TikTok")
-                        }
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        p.stage = Stage.PROFILE
-                        p.lastActionAt = now
-                    }
-                }
-            }
-            Stage.EDIT -> {
-                if (find(root, POST) != null && editable(root) != null) { p.stage = Stage.DESCRIBE; return step() }
-                find(root, NEXT)?.let { click(it); p.lastActionAt = now }
-            }
-            Stage.DESCRIBE -> {
-                val field = editable(root)
-                if (p.caption.isNotBlank() && field != null && p.captionTries < 3 &&
-                    !field.text?.toString().orEmpty().contains(p.caption.take(20))
-                ) {
-                    p.captionTries++
-                    field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, p.caption)
-                    }
-                    if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                        field.performAction(AccessibilityNodeInfo.ACTION_PASTE) // caption is on the clipboard
-                    }
-                    p.lastActionAt = now
-                    return reschedule()
-                }
-                // Close the keyboard / hashtag suggestions before posting.
-                if (p.captionTries > 0 && !p.backPressed) {
-                    p.backPressed = true
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                    p.lastActionAt = now
-                    return reschedule()
-                }
-                val post = find(root, POST) ?: return reschedule()
-                if (click(post)) { p.stage = Stage.POSTED; p.lastActionAt = now; p.postedAt = now }
-            }
-            Stage.POSTED -> {
-                find(root, POST_NOW)?.let { click(it); p.lastActionAt = now; return reschedule() }
-                if (now - p.postedAt > 4000) return finish(p, ClipStatus.PUBLISHED, null)
-            }
+            Stage.PROFILE -> profileStep(p, root)
+            Stage.PICK -> pickStep(p, root)
+            Stage.POSTING -> postingStep(p, root)
+            Stage.POSTED -> postedStep(p, root)
         }
-        reschedule()
+        if (active === p) reschedule()
     }
 
-    private fun reschedule() { main.removeCallbacks(tick); main.postDelayed(tick, 1500) }
+    private fun profileStep(p: Pending, root: AccessibilityNodeInfo) {
+        val current = currentHandle(root)
+        when {
+            current == null -> { find(root, PROFILE_TAB)?.let { click(it) }; p.pause(1200) }
+            current.equals(p.handle, ignoreCase = true) -> share(p)
+            p.switchTries >= 3 -> fail(p, "В TikTok открыт @$current, не удалось переключиться на @${p.handle} — переключитесь вручную", root)
+            else -> {
+                p.switchTries++
+                (find(root, SWITCH) ?: topTitle(root))?.let { click(it); p.moveTo(Stage.PICK) }
+                p.pause(1200)
+            }
+        }
+    }
+
+    private fun pickStep(p: Pending, root: AccessibilityNodeInfo) {
+        val target = findAccount(root, p.handle!!)
+        if (target != null) {
+            click(target)
+            p.moveTo(Stage.PROFILE)
+            p.pause(3000) // switching reloads TikTok
+        } else if (System.currentTimeMillis() - p.stageSince > 4000) {
+            if (p.switchTries >= 3) return fail(p, "Аккаунта @${p.handle} нет в списке аккаунтов TikTok на этом телефоне — войдите в него в TikTok", root)
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            p.moveTo(Stage.PROFILE)
+            p.pause(1000)
+        }
+    }
+
+    /** Editor ("Next") or the post screen (description + "Post"): act on whichever is showing. */
+    private fun postingStep(p: Pending, root: AccessibilityNodeInfo) {
+        val field = editable(root)
+        val post = find(root, POST)
+        val keyboard = keyboardOpen()
+
+        if (field != null && (post != null || keyboard || find(root, DRAFTS) != null)) {
+            // Post screen.
+            if (p.caption.isNotBlank() && !hasCaption(field, p.caption)) {
+                if (p.captionTries >= 3) return fail(p, "TikTok не принимает подпись", root)
+                p.captionTries++
+                setCaption(field, p.caption)
+                p.progress(); p.pause(1000)
+                return
+            }
+            if (post == null) {
+                // The Post button is hidden behind the keyboard: close only the keyboard.
+                if (keyboard) { performGlobalAction(GLOBAL_ACTION_BACK); p.pause(800) }
+                return
+            }
+            if (click(post)) { p.postClicks++; p.moveTo(Stage.POSTED); p.pause(1500) }
+            return
+        }
+        // Editor (or back on it after a stray "back"): go forward.
+        find(root, NEXT)?.let { click(it); p.progress(); p.pause(1500) }
+    }
+
+    private fun postedStep(p: Pending, root: AccessibilityNodeInfo) {
+        find(root, POST_NOW)?.let { click(it); p.progress(); p.pause(1200); return }
+        val stillThere = editable(root) != null && find(root, POST) != null
+        if (!stillThere) return finish(p, ClipStatus.PUBLISHED, null)
+        // Still on the post screen: TikTok didn't take the tap (or is processing). Try once more, then go back to posting.
+        if (System.currentTimeMillis() - p.stageSince > 5000) {
+            if (p.postClicks >= 3) return fail(p, "TikTok не публикует — кнопка «Опубликовать» не срабатывает", root)
+            p.moveTo(Stage.POSTING)
+        }
+    }
+
+    private fun reschedule() { main.removeCallbacks(tick); main.postDelayed(tick, 800) }
+
+    // ---------- actions ----------
+
+    private fun hasCaption(field: AccessibilityNodeInfo, caption: String): Boolean {
+        val have = field.text?.toString().orEmpty().replace(Regex("\\s+"), " ").trim()
+        val want = caption.replace(Regex("\\s+"), " ").trim()
+        return have.contains(want.take(25))
+    }
+
+    private fun setCaption(field: AccessibilityNodeInfo, caption: String) {
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, caption) }
+        if (field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return
+        // Some TikTok builds only accept a paste into a focused field (the caption is on the clipboard).
+        field.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        field.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    }
+
+    private fun keyboardOpen() = runCatching { windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }.getOrDefault(false)
+
+    private fun click(n: AccessibilityNodeInfo) = n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
 
     // ---------- reading TikTok's screen ----------
 
@@ -198,7 +230,7 @@ class AutoPostService : AccessibilityService() {
         return best
     }
 
-    /** In the account switcher: the row for [handle] (shown as "handle", "@handle" or the nickname containing it). */
+    /** In the account switcher: the row for [handle] ("handle" or "@handle"). */
     private fun findAccount(root: AccessibilityNodeInfo, handle: String): AccessibilityNodeInfo? {
         var hit: AccessibilityNodeInfo? = null
         walk(root) { n ->
@@ -214,11 +246,23 @@ class AutoPostService : AccessibilityService() {
         for (w in words) {
             for (n in root.findAccessibilityNodeInfosByText(w)) {
                 val label = (n.text ?: n.contentDescription)?.toString()?.trim() ?: continue
-                if (!label.equals(w, ignoreCase = true) || !n.isVisibleToUser || !n.isEnabled) continue
-                clickableAncestor(n)?.let { return it }
+                if (!label.equals(w, ignoreCase = true) || !n.isVisibleToUser) continue
+                val c = clickableAncestor(n) ?: continue
+                if (c.isEnabled) return c
             }
         }
         return null
+    }
+
+    /** Short labels of visible clickable things, for error messages. */
+    private fun visibleLabels(root: AccessibilityNodeInfo): List<String> {
+        val out = LinkedHashSet<String>()
+        walk(root) { n ->
+            if (out.size >= 12 || !n.isVisibleToUser) return@walk
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty() && t.length <= 30 && (n.isClickable || n.isEditable)) out += t
+        }
+        return out.toList()
     }
 
     private fun clickableAncestor(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -242,29 +286,46 @@ class AutoPostService : AccessibilityService() {
 
     private fun bounds(n: AccessibilityNodeInfo) = Rect().also { n.getBoundsInScreen(it) }
 
-    private fun click(n: AccessibilityNodeInfo) = n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    private fun notifyError(p: Pending, text: String) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val n = NotificationCompat.Builder(this, ClipflowApp.CHANNEL_UPLOADS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Не удалось опубликовать" + (p.handle?.let { " в @$it" } ?: ""))
+            .setContentText(text.lineSequence().first())
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .build()
+        NotificationManagerCompat.from(this).notify(p.clipId.hashCode(), n)
+    }
 
     private enum class Stage(val label: String) {
-        PROFILE("проверка аккаунта"), PICK("смена аккаунта"), EDIT("редактор"), DESCRIBE("подпись"), POSTED("публикация")
+        PROFILE("проверка аккаунта"), PICK("смена аккаунта"), POSTING("редактор и подпись"), POSTED("публикация")
     }
 
     private class Pending(val clipId: String, val caption: String, val uri: Uri, val handle: String?) {
         var startedAt = System.currentTimeMillis()
         var stage = Stage.PROFILE
-        var lastActionAt = 0L
-        var postedAt = 0L
+        var stageSince = System.currentTimeMillis()
+        var waitUntil = 0L
         var captionTries = 0
         var switchTries = 0
-        var backPressed = false
+        var postClicks = 0
+
+        fun moveTo(s: Stage) { stage = s; progress() }
+        /** Something happened: reset the "stuck" timer. */
+        fun progress() { stageSince = System.currentTimeMillis() }
+        fun pause(ms: Long) { waitUntil = System.currentTimeMillis() + ms }
     }
 
     companion object {
-        private const val TIMEOUT_MS = 4 * 60_000L
+        private const val TIMEOUT_MS = 2 * 60_000L
+        private const val STALL_MS = 20_000L
         private val HANDLE = Regex("^@[A-Za-z0-9._]{2,24}$")
         private val PROFILE_TAB = listOf("Profile", "Профиль", "Me", "Я")
         private val SWITCH = listOf("Switch account", "Сменить аккаунт", "Переключить аккаунт")
         private val NEXT = listOf("Next", "Далее", "Дальше")
-        private val POST = listOf("Post", "Опубликовать", "Publish")
+        private val POST = listOf("Post", "Опубликовать", "Publish", "Опубликовать видео")
+        private val DRAFTS = listOf("Drafts", "Черновики", "Черновик", "Save draft")
         private val POST_NOW = listOf("Post now", "Опубликовать сейчас", "Всё равно опубликовать", "Все равно опубликовать")
 
         private val queue = ConcurrentLinkedQueue<Pending>()
@@ -273,13 +334,20 @@ class AutoPostService : AccessibilityService() {
 
         /**
          * Queues a clip for auto-posting; [handle] is the TikTok @name to post from (null: whatever account is open).
+         * Asking again for the same clip (a retry) drops its stuck attempt and starts over.
          * Returns false if the service is off.
          */
         fun enqueue(clipId: String, caption: String, uri: Uri, handle: String?): Boolean {
             val s = running ?: return false
-            if (active?.clipId == clipId || queue.any { it.clipId == clipId }) return true
-            queue += Pending(clipId, caption, uri, handle?.trim()?.removePrefix("@")?.takeIf { HANDLE.matches("@$it") })
-            s.main.post { s.startNext() }
+            val h = handle?.trim()?.removePrefix("@")?.takeIf { HANDLE.matches("@$it") }
+            queue.removeAll { it.clipId == clipId }
+            queue += Pending(clipId, caption, uri, h)
+            s.main.post {
+                val a = active
+                val stuck = a != null && (a.clipId == clipId || System.currentTimeMillis() - a.stageSince > STALL_MS)
+                if (stuck) { active = null; s.main.removeCallbacks(s.tick) }
+                s.startNext()
+            }
             return true
         }
 

@@ -64,11 +64,14 @@ import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ComposeScreen(state: AppState, onClose: () -> Unit) {
+fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: () -> Unit) {
     val ctx = LocalContext.current
     val store = ClipflowApp.instance.store
     var videoUri by rememberSaveable { mutableStateOf<String?>(null) }
     var fileName by rememberSaveable { mutableStateOf("") }
+    /** several finished clips from the clip maker, posted one after another */
+    var batch by rememberSaveable { mutableStateOf(preset) }
+    var intervalMin by rememberSaveable { mutableStateOf(60) }
     var caption by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf(state.accounts.map { it.openId }.take(1)) }
     var whenMs by rememberSaveable { mutableLongStateOf(0L) } // 0 = right away
@@ -77,13 +80,14 @@ fun ComposeScreen(state: AppState, onClose: () -> Unit) {
         if (uri != null) {
             runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             videoUri = uri.toString()
+            batch = emptyList()
             fileName = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "video.mp4"
         }
     }
 
     val tags = remember(caption) { Regex("#[\\p{L}\\d_]+").findAll(caption).map { it.value }.distinct().toList() }
-    val canSave = videoUri != null && selected.isNotEmpty()
+    val canSave = (videoUri != null || batch.isNotEmpty()) && selected.isNotEmpty()
 
     Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -101,8 +105,19 @@ fun ComposeScreen(state: AppState, onClose: () -> Unit) {
             ) {
                 Icon(Icons.Rounded.VideoLibrary, contentDescription = null, tint = C.Violet, modifier = Modifier.size(40.dp))
                 Spacer(Modifier.height(10.dp))
-                Text(if (videoUri == null) "Выбрать видео" else fileName, color = C.Text, fontWeight = FontWeight.SemiBold)
-                Text(if (videoUri == null) "MP4 · вертикальное лучше всего" else "Нажмите, чтобы заменить", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    when {
+                        batch.size > 1 -> "Клипов из нарезки: ${batch.size}"
+                        batch.size == 1 -> Uri.parse(batch[0]).lastPathSegment ?: "клип"
+                        videoUri == null -> "Выбрать видео"
+                        else -> fileName
+                    },
+                    color = C.Text, fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (videoUri == null && batch.isEmpty()) "MP4 · вертикальное лучше всего" else "Нажмите, чтобы выбрать другое",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
 
             Field(caption, { caption = it }, "Подпись и #хэштеги", Modifier.fillMaxWidth(), minLines = 3)
@@ -148,6 +163,18 @@ fun ComposeScreen(state: AppState, onClose: () -> Unit) {
                     color = C.Lime, fontWeight = FontWeight.SemiBold,
                 )
             }
+            if (batch.size > 1) {
+                Text("Между клипами", style = MaterialTheme.typography.bodySmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 30, 60, 120, 240).forEach { m ->
+                        FilterChip(
+                            selected = intervalMin == m, onClick = { intervalMin = m },
+                            label = { Text(if (m == 0) "сразу все" else if (m < 60) "$m мин" else "${m / 60} ч") },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = C.Lime, selectedLabelColor = C.Bg),
+                        )
+                    }
+                }
+            }
             Text(
                 "В назначенное время придёт уведомление: нажмите его — ролик откроется в приложении TikTok, " +
                     "подпись будет в буфере обмена. Вставьте её и нажмите «Опубликовать». " +
@@ -158,8 +185,12 @@ fun ComposeScreen(state: AppState, onClose: () -> Unit) {
         Button(
             onClick = {
                 val at = if (whenMs == 0L) System.currentTimeMillis() else whenMs
-                val clips = selected.map { openId ->
-                    Clip(UUID.randomUUID().toString(), videoUri!!, fileName, caption.trim(), openId, at)
+                val videos = if (batch.isNotEmpty()) batch.map { it to (Uri.parse(it).lastPathSegment ?: "clip.mp4") }
+                else listOf(videoUri!! to fileName)
+                val clips = videos.flatMapIndexed { k, (uri, name) ->
+                    selected.map { openId ->
+                        Clip(UUID.randomUUID().toString(), uri, name, caption.trim(), openId, at + k * intervalMin * 60_000L)
+                    }
                 }
                 store.addClips(clips)
                 clips.forEach { UploadWorker.schedule(ctx, it) }
@@ -169,7 +200,10 @@ fun ComposeScreen(state: AppState, onClose: () -> Unit) {
             modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp).height(54.dp),
             shape = RoundedCornerShape(18.dp),
             colors = ButtonDefaults.buttonColors(containerColor = C.Lime, contentColor = C.Bg, disabledContainerColor = C.Surface2),
-        ) { Text(if (selected.size > 1) "Добавить в очередь (${selected.size})" else "Добавить в очередь", fontWeight = FontWeight.Bold) }
+        ) {
+            val n = selected.size * maxOf(1, batch.size)
+            Text(if (n > 1) "Добавить в очередь ($n)" else "Добавить в очередь", fontWeight = FontWeight.Bold)
+        }
     }
 }
 

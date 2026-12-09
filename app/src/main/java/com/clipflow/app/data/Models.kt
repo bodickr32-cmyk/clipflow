@@ -73,10 +73,45 @@ data class TikTokApp(
     val isConfigured: Boolean get() = clientKey.isNotBlank() && clientSecret.isNotBlank()
 }
 
+/** A long video the clip maker cuts from (downloaded from YouTube or picked from the phone). */
+@Serializable
+data class Source(
+    val id: String,
+    /** file:// path or content:// uri */
+    val uri: String,
+    val title: String,
+    val durationMs: Long,
+    /** display size (rotation applied) */
+    val width: Int,
+    val height: Int,
+    /** start times (ms) of clips already cut from it, so the next run picks other moments */
+    val used: List<Long> = emptyList(),
+)
+
+@Serializable
+enum class ClipLayout { CROP, BLUR }
+
+@Serializable
+enum class BannerPos { TOP, BOTTOM }
+
+@Serializable
+data class MakerSettings(
+    val count: Int = 5,
+    val lengthSec: Int = 20,
+    val layout: ClipLayout = ClipLayout.BLUR,
+    /** content:// uri of a PNG banner drawn over every clip, or "" for none */
+    val bannerUri: String = "",
+    val bannerPos: BannerPos = BannerPos.BOTTOM,
+    /** banner width as a share of the clip width */
+    val bannerWidth: Float = 0.8f,
+)
+
 @Serializable
 data class AppState(
     val accounts: List<Account> = emptyList(),
     val clips: List<Clip> = emptyList(),
     val proxy: ProxySettings = ProxySettings(),
     val tiktok: TikTokApp = TikTokApp(),
+    val sources: List<Source> = emptyList(),
+    val maker: MakerSettings = MakerSettings(),
 )
