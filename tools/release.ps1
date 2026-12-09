@@ -18,7 +18,8 @@ $repo = $repoLine.Matches[0].Groups[1].Value.Trim()
 # Bump versionName and versionCode (1.2.3 -> 10203).
 $parts = $Version.Split('.') | ForEach-Object { [int]$_ }
 $code = $parts[0] * 10000 + $parts[1] * 100 + $parts[2]
-$gradle = 'app\build.gradle.kts'
+[Environment]::CurrentDirectory = $root
+$gradle = Join-Path $root 'app\build.gradle.kts'
 $text = [IO.File]::ReadAllText($gradle)
 $text = $text -replace 'versionCode = \d+', "versionCode = $code"
 $text = $text -replace 'versionName = "[^"]*"', "versionName = `"$Version`""
@@ -29,6 +30,8 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 $apk = "Clipflow-$Version.apk"
 Copy-Item app\build\outputs\apk\release\app-release.apk $apk -Force
 
+# git prints warnings to stderr; judge git/gh by exit code only.
+$ErrorActionPreference = 'Continue'
 git add -A
 git commit -m "Clipflow $Version" | Out-Null
 git push origin HEAD

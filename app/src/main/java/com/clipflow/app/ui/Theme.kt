@@ -6,6 +6,8 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +61,8 @@ fun ClipflowTheme(content: @Composable () -> Unit) {
             medium = RoundedCornerShape(18.dp),
             large = RoundedCornerShape(24.dp),
         ),
-        content = content,
-    )
+    ) {
+        // No Scaffold/Surface at the root, so set the default text color here (else titles render black).
+        CompositionLocalProvider(LocalContentColor provides C.Text, content = content)
+    }
 }

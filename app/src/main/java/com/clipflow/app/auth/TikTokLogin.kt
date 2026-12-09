@@ -33,7 +33,22 @@ class TikTokLogin(private val activity: Activity) {
         val resp = api.getAuthResponseFromIntent(intent, redirectUrl = redirectUri) ?: return null
         val verifier = prefs.getString("verifier", null) ?: return null
         if (resp.authCode.isNotEmpty()) return resp.authCode to verifier
-        throw IllegalStateException(resp.errorMsg ?: resp.authErrorDescription ?: "Вход отменён")
+        throw IllegalStateException(explain(resp.errorMsg ?: resp.authErrorDescription))
+    }
+
+    /** Turns TikTok's error codes into a hint about what to fix in the developer portal. */
+    private fun explain(code: String?): String = when {
+        code == null -> "Вход отменён"
+        code.contains("invalid_client") ->
+            "TikTok не принял Client key (invalid_client). Пока приложение не прошло проверку, " +
+                "берите ключи из Sandbox (Client key начинается с «sb»), добавьте свой аккаунт в Target users " +
+                "и проверьте package com.clipflow.app и подпись MD5."
+        code.contains("redirect") ->
+            "TikTok не принял Redirect URI ($code). Укажите тот же адрес в Login Kit на портале и в Настройках."
+        code.contains("scope") ->
+            "Нет доступа к разрешениям ($code). Добавьте Login Kit и Content Posting API и включите user.info.basic и video.upload."
+        code.contains("access_denied") || code.contains("cancel") -> "Вход отменён"
+        else -> "Ошибка входа TikTok: $code"
     }
 
     private fun isTikTokInstalled(): Boolean = listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill").any {
