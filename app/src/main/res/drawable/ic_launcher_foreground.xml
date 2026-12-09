@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Clipflow mark, traced from design/logo (play triangle + three forward stripes, lime -> violet). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- soft glow behind the mark -->
+    <path android:pathData="M54,54m-34,0a34,34 0,1 1,68 0a34,34 0,1 1,-68 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="60"
+                android:centerY="54"
+                android:gradientRadius="34">
+                <item android:offset="0" android:color="#338B7CFF" />
+                <item android:offset="1" android:color="#008B7CFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- play triangle -->
+    <path
+        android:fillColor="#C6F432"
+        android:pathData="M24.06,32.29 L55.67,54 L24.06,75.83 Z" />
+
+    <!-- top stripe -->
+    <path android:pathData="M39.33,38.25 L65.81,38.25 L74.40,45.41 L49.11,45.41 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="52" android:startY="0" android:endX="74" android:endY="0">
+                <item android:offset="0" android:color="#C6F432" />
+                <item android:offset="1" android:color="#8B7CFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- middle stripe (arrow) -->
+    <path android:pathData="M56.86,50.42 L80.13,50.42 L84.06,54 L80.13,57.70 L56.86,57.70 L61.64,54 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="62" android:startY="0" android:endX="82" android:endY="0">
+                <item android:offset="0" android:color="#C6F432" />
+                <item android:offset="1" android:color="#8B7CFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- bottom stripe -->
+    <path android:pathData="M39.33,69.87 L49.11,62.47 L74.40,62.47 L65.81,69.87 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="52" android:startY="0" android:endX="74" android:endY="0">
+                <item android:offset="0" android:color="#C6F432" />
+                <item android:offset="1" android:color="#8B7CFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/
+.kotlin/
+# signing keys
+*.jks
+*.keystore
+keystore.properties
+build-log.txt
+*.apk
