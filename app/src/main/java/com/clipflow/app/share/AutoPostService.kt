@@ -110,6 +110,7 @@ class AutoPostService : AccessibilityService() {
         when (p.stage) {
             Stage.PROFILE -> profileStep(p, root)
             Stage.PICK -> pickStep(p, root)
+            Stage.MENU -> menuStep(p, root)
             Stage.POSTING -> postingStep(p, root)
             Stage.POSTED -> postedStep(p, root)
         }
@@ -121,12 +122,67 @@ class AutoPostService : AccessibilityService() {
         when {
             current == null -> { find(root, PROFILE_TAB)?.let { click(it) }; p.pause(1200) }
             current.equals(p.handle, ignoreCase = true) -> share(p)
-            p.switchTries >= 3 -> fail(p, "В TikTok открыт @$current, не удалось переключиться на @${p.handle} — переключитесь вручную", root)
+            p.switchTries >= 4 -> fail(p, "В TikTok открыт @$current, не удалось переключиться на @${p.handle} — переключитесь вручную", root)
             else -> {
                 p.switchTries++
-                (find(root, SWITCH) ?: topTitle(root))?.let { click(it); p.moveTo(Stage.PICK) }
-                p.pause(1200)
+                if (p.switchTries % 2 == 0) {
+                    // Way 2: ☰ → Settings and privacy → Switch account.
+                    val menu = find(root, MENU) ?: topRightButton(root)
+                    if (menu != null) { click(menu); p.moveTo(Stage.MENU) }
+                } else {
+                    // Way 1: the nickname above the @handle opens the account list (new profile layout);
+                    // older layouts have it centered at the top.
+                    val direct = find(root, SWITCH)
+                    if (direct != null) click(direct) else tapNickname(root, current)
+                    p.moveTo(Stage.PICK)
+                }
+                p.pause(1500)
             }
+        }
+    }
+
+    /** Taps the nickname shown just above the @handle (it isn't always a "button", so tap the screen there). */
+    private fun tapNickname(root: AccessibilityNodeInfo, handle: String) {
+        var handleNode: AccessibilityNodeInfo? = null
+        walk(root) { n -> if (handleNode == null && n.isVisibleToUser && n.text?.toString()?.trim() == "@$handle") handleNode = n }
+        val hb = handleNode?.let { bounds(it) }
+        if (hb == null) { topTitle(root)?.let { click(it) }; return }
+        // Nearest text right above the handle.
+        var best: Pair<Int, AccessibilityNodeInfo>? = null
+        walk(root) { n ->
+            if (!n.isVisibleToUser || n.text.isNullOrBlank() || n == handleNode) return@walk
+            val b = bounds(n)
+            val gap = hb.top - b.bottom
+            if (gap in -4..(hb.height() * 3) && b.left < hb.right && b.right > hb.left - hb.width()) {
+                if (best == null || gap < best!!.first) best = gap to n
+            }
+        }
+        val target = best?.second
+        val c = target?.let { clickableAncestor(it) }
+        if (c != null && bounds(c).height() < bounds(root).height() / 4) { click(c); return }
+        val tb = target?.let { bounds(it) }
+        val x = tb?.exactCenterX() ?: (hb.left + hb.height() * 1.5f)
+        val y = tb?.exactCenterY() ?: (hb.top - hb.height() * 1.2f)
+        tap(x, y)
+    }
+
+    /** ☰ → "Settings and privacy" → (scroll) → "Switch account". */
+    private fun menuStep(p: Pending, root: AccessibilityNodeInfo) {
+        find(root, SWITCH)?.let { click(it); p.moveTo(Stage.PICK); p.pause(1500); return }
+        find(root, SETTINGS)?.let { click(it); p.progress(); p.pause(1500); return }
+        if (p.scrolls < 8) {
+            val list = scrollable(root)
+            if (list != null && list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                p.scrolls++; p.progress(); p.pause(700); return
+            }
+        }
+        if (System.currentTimeMillis() - p.stageSince > 5000) {
+            // Couldn't find it: back out to the profile and try the other way.
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            p.scrolls = 0
+            p.moveTo(Stage.PROFILE)
+            p.pause(1500)
         }
     }
 
@@ -137,7 +193,7 @@ class AutoPostService : AccessibilityService() {
             p.moveTo(Stage.PROFILE)
             p.pause(3000) // switching reloads TikTok
         } else if (System.currentTimeMillis() - p.stageSince > 4000) {
-            if (p.switchTries >= 3) return fail(p, "Аккаунта @${p.handle} нет в списке аккаунтов TikTok на этом телефоне — войдите в него в TikTok", root)
+            if (p.switchTries >= 4) return fail(p, "Аккаунта @${p.handle} нет в списке аккаунтов TikTok на этом телефоне — войдите в него в TikTok", root)
             performGlobalAction(GLOBAL_ACTION_BACK)
             p.moveTo(Stage.PROFILE)
             p.pause(1000)
@@ -236,7 +292,7 @@ class AutoPostService : AccessibilityService() {
         walk(root) { n ->
             if (hit != null || !n.isVisibleToUser) return@walk
             val t = (n.text ?: n.contentDescription)?.toString()?.trim()?.removePrefix("@") ?: return@walk
-            if (t.equals(handle, ignoreCase = true)) hit = clickableAncestor(n)
+            if (t.equals(handle, ignoreCase = true) || t.contains("@$handle", ignoreCase = true)) hit = clickableAncestor(n)
         }
         return hit
     }
@@ -286,6 +342,35 @@ class AutoPostService : AccessibilityService() {
 
     private fun bounds(n: AccessibilityNodeInfo) = Rect().also { n.getBoundsInScreen(it) }
 
+    /** Right-most clickable icon in the top bar (☰ on the profile). */
+    private fun topRightButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val screen = bounds(root)
+        var best: AccessibilityNodeInfo? = null
+        walk(root) { n ->
+            if (!n.isVisibleToUser || !n.isClickable) return@walk
+            val b = bounds(n)
+            if (b.top < screen.top + screen.height() / 10 && b.width() < screen.width() / 4 &&
+                (best == null || b.right > bounds(best!!).right)
+            ) best = n
+        }
+        return best
+    }
+
+    private fun scrollable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        node ?: return null
+        if (node.isScrollable && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) scrollable(node.getChild(i))?.let { return it }
+        return null
+    }
+
+    private fun tap(x: Float, y: Float) {
+        val path = android.graphics.Path().apply { moveTo(x, y) }
+        val g = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        dispatchGesture(g, null, null)
+    }
+
     private fun notifyError(p: Pending, text: String) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val n = NotificationCompat.Builder(this, ClipflowApp.CHANNEL_UPLOADS)
@@ -299,7 +384,7 @@ class AutoPostService : AccessibilityService() {
     }
 
     private enum class Stage(val label: String) {
-        PROFILE("проверка аккаунта"), PICK("смена аккаунта"), POSTING("редактор и подпись"), POSTED("публикация")
+        PROFILE("проверка аккаунта"), PICK("смена аккаунта"), MENU("меню → смена аккаунта"), POSTING("редактор и подпись"), POSTED("публикация")
     }
 
     private class Pending(val clipId: String, val caption: String, val uri: Uri, val handle: String?) {
@@ -310,6 +395,7 @@ class AutoPostService : AccessibilityService() {
         var captionTries = 0
         var switchTries = 0
         var postClicks = 0
+        var scrolls = 0
 
         fun moveTo(s: Stage) { stage = s; progress() }
         /** Something happened: reset the "stuck" timer. */
@@ -322,7 +408,9 @@ class AutoPostService : AccessibilityService() {
         private const val STALL_MS = 20_000L
         private val HANDLE = Regex("^@[A-Za-z0-9._]{2,24}$")
         private val PROFILE_TAB = listOf("Profile", "Профиль", "Me", "Я")
-        private val SWITCH = listOf("Switch account", "Сменить аккаунт", "Переключить аккаунт")
+        private val SWITCH = listOf("Switch account", "Switch accounts", "Сменить аккаунт", "Переключить аккаунт", "Переключение аккаунтов")
+        private val MENU = listOf("Menu", "Меню", "Profile menu", "Settings and privacy", "Open menu")
+        private val SETTINGS = listOf("Settings and privacy", "Настройки и конфиденциальность", "Настройки и приватность", "Settings", "Настройки")
         private val NEXT = listOf("Next", "Далее", "Дальше")
         private val POST = listOf("Post", "Опубликовать", "Publish", "Опубликовать видео")
         private val DRAFTS = listOf("Drafts", "Черновики", "Черновик", "Save draft")
