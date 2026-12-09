@@ -1,8 +1,5 @@
 package com.clipflow.app.ui
 
-import android.content.ClipData
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,9 +40,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.clickable
 import com.clipflow.app.ClipflowApp
+import com.clipflow.app.data.AccountKind
 import com.clipflow.app.data.AppState
 import com.clipflow.app.data.Clip
 import com.clipflow.app.data.ClipStatus
+import com.clipflow.app.share.PostActivity
 import com.clipflow.app.work.UploadWorker
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,7 +92,8 @@ fun QueueScreen(state: AppState, onOpenAccounts: () -> Unit) {
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(clips, key = { it.id }) { clip ->
-                    ClipRow(clip, state.accounts.firstOrNull { it.openId == clip.accountOpenId }?.displayName ?: "?")
+                    val acc = state.accounts.firstOrNull { it.openId == clip.accountOpenId }
+                    ClipRow(clip, acc?.displayName ?: "?", acc?.kind == AccountKind.API)
                 }
             }
         }
@@ -101,7 +101,7 @@ fun QueueScreen(state: AppState, onOpenAccounts: () -> Unit) {
 }
 
 @Composable
-private fun ClipRow(clip: Clip, accountName: String) {
+private fun ClipRow(clip: Clip, accountName: String, isApi: Boolean) {
     val ctx = LocalContext.current
     val store = ClipflowApp.instance.store
     var menu by remember { mutableStateOf(false) }
@@ -110,7 +110,9 @@ private fun ClipRow(clip: Clip, accountName: String) {
     Box {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(C.Surface)
-                .clickable { menu = true }.padding(10.dp),
+                .clickable {
+                    if (clip.status == ClipStatus.READY) ctx.startActivity(PostActivity.intent(ctx, clip.id)) else menu = true
+                }.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -127,16 +129,17 @@ private fun ClipRow(clip: Clip, accountName: String) {
             StatusBadge(clip.status)
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            if (clip.status == ClipStatus.FAILED || clip.status == ClipStatus.QUEUED) {
-                DropdownMenuItem(text = { Text("Загрузить сейчас") }, onClick = {
+            if (isApi && (clip.status == ClipStatus.FAILED || clip.status == ClipStatus.QUEUED)) {
+                DropdownMenuItem(text = { Text("Загрузить в черновики сейчас") }, onClick = {
                     menu = false
                     store.updateClip(clip.id) { it.copy(status = ClipStatus.QUEUED, error = null, scheduledAt = System.currentTimeMillis()) }
                     UploadWorker.schedule(ctx, store.clip(clip.id)!!)
                 })
             }
-            DropdownMenuItem(text = { Text("Открыть в TikTok") }, onClick = {
+            DropdownMenuItem(text = { Text("Опубликовать в TikTok сейчас") }, onClick = {
                 menu = false
-                shareToTikTok(ctx, Uri.parse(clip.uri), clip.caption)
+                UploadWorker.cancel(ctx, clip.id)
+                ctx.startActivity(PostActivity.intent(ctx, clip.id))
             })
             DropdownMenuItem(text = { Text("Удалить из очереди", color = C.Red) }, onClick = {
                 menu = false
@@ -164,20 +167,4 @@ private fun EmptyQueue(noAccounts: Boolean, onOpenAccounts: () -> Unit) {
 private fun isToday(ms: Long): Boolean {
     val f = SimpleDateFormat("yyyyMMdd", Locale.US)
     return f.format(Date(ms)) == f.format(Date())
-}
-
-/** "Share to TikTok" fallback: hands the video to the TikTok app, the user posts it there. */
-fun shareToTikTok(ctx: android.content.Context, uri: Uri, caption: String) {
-    val send = Intent(Intent.ACTION_SEND).apply {
-        type = "video/*"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_TEXT, caption)
-        clipData = ClipData.newRawUri("video", uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    val pkg = listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill").firstOrNull {
-        runCatching { ctx.packageManager.getPackageInfo(it, 0) }.isSuccess
-    }
-    if (pkg != null) send.setPackage(pkg)
-    ctx.startActivity(if (pkg != null) send else Intent.createChooser(send, "Открыть в…"))
 }

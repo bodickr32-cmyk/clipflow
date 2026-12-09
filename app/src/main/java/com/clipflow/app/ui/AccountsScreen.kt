@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.clipflow.app.ClipflowApp
 import com.clipflow.app.data.Account
+import com.clipflow.app.data.AccountKind
+import java.util.UUID
 import com.clipflow.app.data.AppState
 
 @Composable
@@ -49,24 +52,51 @@ fun AccountsScreen(state: AppState, onAddAccount: () -> Unit, loggingIn: Boolean
     ) {
         Text("Аккаунты", style = MaterialTheme.typography.headlineMedium)
         state.accounts.forEach { AccountRow(it) }
+        var adding by remember { mutableStateOf(false) }
         TextButton(
-            onClick = onAddAccount,
-            enabled = !loggingIn,
+            onClick = { adding = true },
             modifier = Modifier.fillMaxWidth().height(52.dp)
                 .border(1.dp, C.Line, RoundedCornerShape(16.dp)),
-        ) {
-            if (loggingIn) CircularProgressIndicator(Modifier.size(20.dp), color = C.Lime, strokeWidth = 2.dp)
-            else Text("+ Войти в аккаунт TikTok", color = C.Text)
+        ) { Text("+ Добавить аккаунт", color = C.Text) }
+        Text(
+            "Входить никуда не нужно: в назначенное время Clipflow пришлёт уведомление и откроет ролик " +
+                "в приложении TikTok. Перед публикацией переключитесь в TikTok на нужный аккаунт.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        TextButton(onClick = onAddAccount, enabled = !loggingIn) {
+            if (loggingIn) CircularProgressIndicator(Modifier.size(18.dp), color = C.Lime, strokeWidth = 2.dp)
+            else Text("Или войти через TikTok API (нужны ключи разработчика)", color = C.Muted,
+                style = MaterialTheme.typography.bodySmall)
         }
-        if (!state.tiktok.isConfigured) {
-            Text(
-                "Чтобы входить в аккаунты, укажите ключи вашего TikTok-приложения в Настройках.",
-                style = MaterialTheme.typography.bodySmall, color = C.Red,
-            )
-        }
+        if (adding) AddAccountDialog(onDismiss = { adding = false })
         Spacer(Modifier.height(8.dp))
         ProxyCard(state)
     }
+}
+
+@Composable
+private fun AddAccountDialog(onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    val clean = name.trim().removePrefix("@").trim()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Аккаунт TikTok") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Имя аккаунта — чтобы помнить, куда публиковать ролик.", style = MaterialTheme.typography.bodySmall)
+                Field(name, { name = it }, "@имя", Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = clean.isNotEmpty(), onClick = {
+                ClipflowApp.instance.store.upsertAccount(
+                    Account(openId = "app:" + UUID.randomUUID(), displayName = clean, kind = AccountKind.APP)
+                )
+                onDismiss()
+            }) { Text("Добавить", color = C.Lime) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
 }
 
 @Composable
@@ -82,7 +112,11 @@ private fun AccountRow(a: Account) {
         Column(Modifier.weight(1f)) {
             Text("@${a.displayName}", fontWeight = FontWeight.SemiBold)
             Text(
-                if (a.needsRelogin) "Нужно войти заново" else "Вход действует · загрузок: ${a.uploads}",
+                when {
+                    a.kind == AccountKind.APP -> "Через приложение TikTok · публикаций: ${a.uploads}"
+                    a.needsRelogin -> "Нужно войти заново"
+                    else -> "API · вход действует · загрузок: ${a.uploads}"
+                },
                 style = MaterialTheme.typography.bodySmall,
             )
         }

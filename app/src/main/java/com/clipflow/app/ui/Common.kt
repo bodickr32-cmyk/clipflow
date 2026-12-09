@@ -44,6 +44,9 @@ fun StatusBadge(status: ClipStatus) {
         ClipStatus.UPLOADING -> Triple("Загружается", C.VioletSoft, C.VioletText)
         ClipStatus.PROCESSING -> Triple("Обработка", C.VioletSoft, C.VioletText)
         ClipStatus.IN_DRAFTS -> Triple("В черновиках", C.LimeSoft, C.Lime)
+        ClipStatus.READY -> Triple("Пора публиковать", C.LimeSoft, C.Lime)
+        ClipStatus.SENT -> Triple("Открыт в TikTok", C.LimeSoft, C.Lime)
+        ClipStatus.PUBLISHED -> Triple("Опубликован", C.LimeSoft, C.Lime)
         ClipStatus.FAILED -> Triple("Ошибка", C.RedSoft, C.Red)
     }
     Text(

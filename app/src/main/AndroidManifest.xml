@@ -43,6 +43,29 @@
             </intent-filter>
         </activity>
 
+        <!-- Notification tap → copies the caption and opens the clip in the TikTok app. -->
+        <activity
+            android:name=".share.PostActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Optional auto-posting: taps "Next" and "Post" in the TikTok app for a clip Clipflow just opened. -->
+        <service
+            android:name=".share.AutoPostService"
+            android:exported="false"
+            android:label="@string/autopost_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/autopost_service" />
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

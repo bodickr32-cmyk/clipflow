@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Clipflow</string>
+    <string name="autopost_label">Clipflow: автопубликация в TikTok</string>
+    <string name="autopost_description">Когда Clipflow открывает ролик в приложении TikTok, служба сама нажимает «Далее», вписывает подпись и нажимает «Опубликовать». Работает только с роликами из очереди Clipflow и только в приложении TikTok; ничего не читает и не отправляет.</string>
 </resources>

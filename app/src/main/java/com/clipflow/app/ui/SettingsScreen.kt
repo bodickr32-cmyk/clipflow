@@ -33,7 +33,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.content.Intent
+import android.provider.Settings
 import com.clipflow.app.ClipflowApp
+import com.clipflow.app.share.AutoPostService
 import com.clipflow.app.data.AppState
 import com.clipflow.app.data.ProxySettings
 import com.clipflow.app.data.ProxyType
@@ -58,9 +61,11 @@ fun SettingsScreen(state: AppState) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Настройки", style = MaterialTheme.typography.headlineMedium)
-        Text("Приложение TikTok для разработчиков", style = MaterialTheme.typography.titleMedium)
+        AutoPostCard()
+        Spacer(Modifier.height(8.dp))
+        Text("TikTok API (необязательно)", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Создайте приложение на developers.tiktok.com, добавьте продукты Login Kit и Content Posting API " +
+            "Не нужно, если публикуете через приложение TikTok. Только для автоматической загрузки в черновики: создайте приложение на developers.tiktok.com, добавьте продукты Login Kit и Content Posting API " +
                 "(разрешения user.info.basic и video.upload), укажите Android package com.clipflow.app и Redirect URI ниже.",
             style = MaterialTheme.typography.bodySmall,
         )
@@ -82,6 +87,44 @@ fun SettingsScreen(state: AppState) {
         )
         Spacer(Modifier.height(8.dp))
         UpdatesCard()
+    }
+}
+
+/** Turns on the accessibility service that presses "Post" in the TikTok app. */
+@Composable
+private fun AutoPostCard() {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(AutoPostService.isEnabled(ctx)) }
+    // Re-check when the user comes back from system settings.
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) on = AutoPostService.isEnabled(ctx)
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(C.Surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Автопубликация в TikTok", fontWeight = FontWeight.SemiBold)
+                Text(if (on) "Включена" else "Выключена", style = MaterialTheme.typography.bodySmall,
+                    color = if (on) C.Lime else C.Muted)
+            }
+            OutlinedButton(onClick = {
+                ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }) { Text(if (on) "Настроить" else "Включить") }
+        }
+        Text(
+            "Clipflow сам откроет ролик в приложении TikTok в назначенное время, нажмёт «Далее», впишет подпись " +
+                "и нажмёт «Опубликовать». Включите в Спец. возможностях → «Clipflow: автопубликация в TikTok». " +
+                "Экран телефона должен быть разблокирован, иначе придёт уведомление — нажмите его. " +
+                "В TikTok заранее выберите нужный аккаунт.",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

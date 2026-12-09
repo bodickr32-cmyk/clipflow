@@ -1,6 +1,9 @@
 package com.clipflow.app.work
 
 import android.Manifest
+import android.app.KeyguardManager
+import android.app.PendingIntent
+import android.os.PowerManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -18,7 +21,10 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.clipflow.app.ClipflowApp
 import com.clipflow.app.R
+import com.clipflow.app.data.AccountKind
 import com.clipflow.app.data.Clip
+import com.clipflow.app.share.AutoPostService
+import com.clipflow.app.share.PostActivity
 import com.clipflow.app.data.ClipStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -33,7 +39,29 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         val store = app.store
         val id = inputData.getString(KEY_CLIP) ?: return@withContext Result.failure()
         val clip = store.clip(id) ?: return@withContext Result.success()
-        if (clip.status == ClipStatus.IN_DRAFTS) return@withContext Result.success()
+        if (clip.status == ClipStatus.IN_DRAFTS || clip.status == ClipStatus.SENT) return@withContext Result.success()
+
+        val acc = store.account(clip.accountOpenId)
+        if (acc == null || acc.kind == AccountKind.APP) {
+            // No API: remind at the scheduled time; tapping the notification opens the clip in the TikTok app.
+            store.updateClip(id) { it.copy(status = ClipStatus.READY, error = null) }
+            val name = acc?.displayName?.let { "@$it" } ?: "нужный аккаунт"
+            notify(
+                clip,
+                "Пора публиковать в $name. Нажмите — ролик откроется в TikTok, подпись уже будет скопирована.",
+                PendingIntent.getActivity(
+                    applicationContext, clip.id.hashCode(), PostActivity.intent(applicationContext, clip.id),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                ),
+                priority = true,
+            )
+            // With auto-posting on, the accessibility service lets Clipflow open TikTok by itself
+            // (Android allows it for apps with an enabled accessibility service), but only on an unlocked screen.
+            if (AutoPostService.isEnabled(applicationContext) && screenUnlocked()) {
+                runCatching { applicationContext.startActivity(PostActivity.intent(applicationContext, clip.id)) }
+            }
+            return@withContext Result.success()
+        }
 
         try {
             store.updateClip(id) { it.copy(status = ClipStatus.UPLOADING, error = null) }
@@ -68,6 +96,12 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         }
     }
 
+    private fun screenUnlocked(): Boolean {
+        val power = applicationContext.getSystemService(PowerManager::class.java)
+        val lock = applicationContext.getSystemService(KeyguardManager::class.java)
+        return power.isInteractive && !lock.isKeyguardLocked
+    }
+
     private fun videoSize(uri: Uri): Long {
         applicationContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst() && !c.isNull(0)) return c.getLong(0)
@@ -76,7 +110,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
         throw IllegalStateException("Не удалось узнать размер видео")
     }
 
-    private fun notify(clip: Clip, text: String) {
+    private fun notify(clip: Clip, text: String, tap: PendingIntent? = null, priority: Boolean = false) {
         if (ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) return
@@ -86,6 +120,9 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
+            .setContentIntent(tap)
+            .setPriority(if (priority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .apply { if (tap != null) addAction(0, "Открыть в TikTok", tap) }
             .build()
         NotificationManagerCompat.from(applicationContext).notify(clip.id.hashCode(), n)
     }

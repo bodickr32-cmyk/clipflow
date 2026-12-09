@@ -18,12 +18,12 @@ class ClipflowApp : Application() {
         instance = this
         store = Store(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL_UPLOADS, "Загрузки", NotificationManager.IMPORTANCE_DEFAULT)
+            NotificationChannel(CHANNEL_UPLOADS, "Публикации", NotificationManager.IMPORTANCE_HIGH)
         )
     }
 
     companion object {
-        const val CHANNEL_UPLOADS = "uploads"
+        const val CHANNEL_UPLOADS = "posts"
         lateinit var instance: ClipflowApp
             private set
     }
