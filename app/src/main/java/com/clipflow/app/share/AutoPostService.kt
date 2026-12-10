@@ -89,7 +89,14 @@ class AutoPostService : AccessibilityService() {
             ScreenUnlock.doneWaking(this)
             unlockedByUs = true
             p.pause(1200)
-            go(p)
+            val back = p.resume
+            if (back != null) {
+                // The screen locked in the middle of a post: carry on where it stopped, the time spent
+                // unlocking doesn't count toward the timeout.
+                p.resume = null
+                p.uploadWaitMs += System.currentTimeMillis() - p.unlockSince
+                p.moveTo(back)
+            } else go(p)
             return
         }
         if (System.currentTimeMillis() < p.waitUntil) return
@@ -102,8 +109,16 @@ class AutoPostService : AccessibilityService() {
         val pad = roots.firstNotNullOfOrNull { pinPad(it) }
         val field = if (pad == null) roots.firstNotNullOfOrNull { r -> editable(r)?.takeIf { it.isPassword } } else null
         if (pad == null && field == null) {
-            // Still the clock screen: ask again for the PIN pad.
-            if (!p.wakeAgain) { p.wakeAgain = true; runCatching { ScreenUnlock.wake(this) } }
+            // Still the clock screen: swipe up to bring up the PIN pad (Samsung and others need it),
+            // and ask the system once more.
+            val power = getSystemService(android.os.PowerManager::class.java)
+            if (!power.isInteractive || (p.swipes >= 2 && !p.wakeAgain)) {
+                if (power.isInteractive) p.wakeAgain = true
+                runCatching { ScreenUnlock.wake(this) }
+                p.pause(1500)
+                return
+            }
+            if (p.swipes < 5) { p.swipes++; swipeUp() }
             p.pause(1500)
             return
         }
@@ -129,6 +144,16 @@ class AutoPostService : AccessibilityService() {
                 if (android.os.Build.VERSION.SDK_INT >= 30) field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }, 400)
         }
+    }
+
+    private fun swipeUp() {
+        val m = resources.displayMetrics
+        val x = m.widthPixels / 2f
+        val path = android.graphics.Path().apply { moveTo(x, m.heightPixels * 0.85f); lineTo(x, m.heightPixels * 0.25f) }
+        val g = android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 350))
+            .build()
+        dispatchGesture(g, null, null)
     }
 
     /** The lock screen's number pad: all ten digit keys, each clickable. */
@@ -215,10 +240,20 @@ class AutoPostService : AccessibilityService() {
         val p = active ?: return
         val now = System.currentTimeMillis()
         val root = rootInActiveWindow
-        if (now - p.startedAt - p.uploadWaitMs > TIMEOUT_MS) return fail(p, "Автопубликация не успела за ${TIMEOUT_MS / 60000} мин (этап: ${p.stage.label})", root)
+        if (p.stage != Stage.UNLOCK && now - p.startedAt - p.uploadWaitMs > TIMEOUT_MS) return fail(p, "Автопубликация не успела за ${TIMEOUT_MS / 60000} мин (этап: ${p.stage.label})", root)
         if (p.stage != Stage.UNLOCK && now - p.stageSince > STALL_MS) return fail(p, "Застряло на этапе «${p.stage.label}»", root)
+        if (p.stage != Stage.UNLOCK && ScreenUnlock.locked(this)) {
+            // Locked while posting (or the screen timed out): unlock and resume at this stage.
+            p.resume = p.stage
+            p.unlockSince = now
+            p.pinTyped = false; p.wakeAgain = false; p.swipes = 0
+            p.moveTo(Stage.UNLOCK)
+            runCatching { ScreenUnlock.wake(this) }
+            p.pause(1500)
+            return reschedule()
+        }
         if (p.stage == Stage.UNLOCK) {
-            if (now - p.stageSince > 25_000L) return fail(p, "Не удалось разблокировать экран", null)
+            if (now - p.stageSince > 30_000L) return fail(p, "Не удалось разблокировать экран", null)
             unlockStep(p)
             if (active === p) reschedule()
             return
@@ -549,6 +584,10 @@ class AutoPostService : AccessibilityService() {
         /** time spent waiting for TikTok to finish uploading the previous video (not counted as "stuck") */
         var uploadWaitMs = 0L
         var pinTyped = false
+        var swipes = 0
+        /** Stage to go back to once unlocked, when the screen locked in the middle of a post. */
+        var resume: Stage? = null
+        var unlockSince = 0L
         var wakeAgain = false
 
         fun moveTo(s: Stage) { stage = s; progress() }
