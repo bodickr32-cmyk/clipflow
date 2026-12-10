@@ -7,4 +7,4 @@
     android:canRetrieveWindowContent="true"
     android:description="@string/autopost_description"
     android:notificationTimeout="300"
-    android:packageNames="com.zhiliaoapp.musically,com.ss.android.ugc.trill" />
+    android:packageNames="com.zhiliaoapp.musically,com.ss.android.ugc.trill,com.android.systemui" />

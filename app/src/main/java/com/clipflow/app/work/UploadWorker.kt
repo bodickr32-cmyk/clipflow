@@ -1,9 +1,7 @@
 package com.clipflow.app.work
 
 import android.Manifest
-import android.app.KeyguardManager
 import android.app.PendingIntent
-import android.os.PowerManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -56,8 +54,9 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 priority = true,
             )
             // With auto-posting on, the accessibility service lets Clipflow open TikTok by itself
-            // (Android allows it for apps with an enabled accessibility service), but only on an unlocked screen.
-            if (AutoPostService.isEnabled(applicationContext) && screenUnlocked()) {
+            // (Android allows it for apps with an enabled accessibility service). On a locked phone it wakes the
+            // screen and types the PIN the user saved (or just swipes past a lock screen without one).
+            if (AutoPostService.isEnabled(applicationContext) && com.clipflow.app.share.ScreenUnlock.canGetIn(applicationContext)) {
                 // Straight into the auto-poster's queue: several clips due at once (one video → two accounts)
                 // are posted one after another. Starting the trampoline activity twice at the same moment
                 // lost the second one.
@@ -100,12 +99,6 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             notify(clip, "Ошибка: $msg")
             Result.failure()
         }
-    }
-
-    private fun screenUnlocked(): Boolean {
-        val power = applicationContext.getSystemService(PowerManager::class.java)
-        val lock = applicationContext.getSystemService(KeyguardManager::class.java)
-        return power.isInteractive && !lock.isKeyguardLocked
     }
 
     private fun videoSize(uri: Uri): Long {

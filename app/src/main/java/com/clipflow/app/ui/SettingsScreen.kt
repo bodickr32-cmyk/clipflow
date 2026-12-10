@@ -37,6 +37,7 @@ import android.content.Intent
 import android.provider.Settings
 import com.clipflow.app.ClipflowApp
 import com.clipflow.app.share.AutoPostService
+import com.clipflow.app.share.ScreenUnlock
 import com.clipflow.app.data.AppState
 import com.clipflow.app.data.ProxySettings
 import com.clipflow.app.data.ProxyType
@@ -62,6 +63,7 @@ fun SettingsScreen(state: AppState) {
     ) {
         Text("Настройки", style = MaterialTheme.typography.headlineMedium)
         AutoPostCard()
+        UnlockCard()
         Spacer(Modifier.height(8.dp))
         Text("TikTok API (необязательно)", style = MaterialTheme.typography.titleMedium)
         Text(
@@ -122,7 +124,63 @@ private fun AutoPostCard() {
             "В назначенное время Clipflow откроет TikTok, проверит, какой аккаунт открыт, при необходимости " +
                 "переключится на нужный, откроет ролик, впишет подпись и нажмёт «Опубликовать». Несколько роликов " +
                 "идут по очереди. Включите в Спец. возможностях → «Clipflow: автопубликация в TikTok». " +
-                "Экран должен быть разблокирован, иначе придёт уведомление — нажмите его.",
+                "На заблокированном телефоне Clipflow сам включит экран и введёт PIN, если он указан ниже.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+/** The screen-lock PIN the auto-poster types to post on a locked phone. */
+@Composable
+private fun UnlockCard() {
+    val ctx = LocalContext.current
+    var has by remember { mutableStateOf(ScreenUnlock.has(ctx)) }
+    var bad by remember { mutableStateOf(ScreenUnlock.isBad(ctx)) }
+    var pin by remember { mutableStateOf("") }
+    var show by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(C.Surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Разблокировка для автопубликации", fontWeight = FontWeight.SemiBold)
+        Text(
+            when {
+                has && bad -> "PIN не подошёл в прошлый раз — автоввод выключен. Сохраните верный PIN."
+                has -> "PIN сохранён"
+                else -> "PIN не указан"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (has && !bad) C.Lime else C.Muted,
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = pin,
+            onValueChange = { v -> pin = v.filter { it.isLetterOrDigit() }.take(32) },
+            label = { Text(if (has) "Новый PIN или пароль" else "PIN или пароль экрана блокировки") },
+            singleLine = true,
+            visualTransformation = if (show) androidx.compose.ui.text.input.VisualTransformation.None
+                else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = if (pin.all { it.isDigit() }) androidx.compose.ui.text.input.KeyboardType.NumberPassword
+                    else androidx.compose.ui.text.input.KeyboardType.Password,
+            ),
+            trailingIcon = {
+                androidx.compose.material3.TextButton(onClick = { show = !show }) { Text(if (show) "Скрыть" else "Показать") }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { ScreenUnlock.save(ctx, pin); pin = ""; has = true; bad = false },
+                enabled = pin.length >= 4,
+                colors = ButtonDefaults.buttonColors(containerColor = C.Lime, contentColor = C.Bg),
+            ) { Text("Сохранить", fontWeight = FontWeight.Bold) }
+            if (has) OutlinedButton(onClick = { ScreenUnlock.clear(ctx); has = false; bad = false }) { Text("Удалить") }
+        }
+        Text(
+            "Перед публикацией Clipflow включит экран, введёт этот PIN на экране блокировки, выложит ролик и снова " +
+                "заблокирует телефон. PIN хранится только на этом телефоне, зашифрованный ключом Android, и не попадает " +
+                "в резервные копии. Если PIN не подойдёт, Clipflow не будет пробовать снова, чтобы телефон не заблокировался " +
+                "от неверных попыток. Графический ключ не поддерживается, только PIN или пароль.",
             style = MaterialTheme.typography.bodySmall,
         )
     }

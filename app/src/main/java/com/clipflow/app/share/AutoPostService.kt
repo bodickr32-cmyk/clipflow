@@ -52,14 +52,101 @@ class AutoPostService : AccessibilityService() {
 
     private fun startNext() {
         if (active != null) return
-        val p = queue.poll() ?: dueReadyClip() ?: return
+        val p = queue.poll() ?: dueReadyClip() ?: return relockLater()
         val store = ClipflowApp.instance.store
         if (store.clip(p.clipId) == null) return startNext()
         p.startedAt = System.currentTimeMillis()
         active = p
         store.updateClip(p.clipId) { it.copy(status = ClipStatus.UPLOADING, error = null) }
-        if (p.handle == null) share(p) else openTikTok(p)
+        if (ScreenUnlock.locked(this)) {
+            // Locked phone: wake the screen, bring up the PIN pad; unlockStep types the PIN.
+            p.moveTo(Stage.UNLOCK)
+            runCatching { ScreenUnlock.wake(this) }
+            p.pause(1500)
+        } else go(p)
         reschedule()
+    }
+
+    private fun go(p: Pending) { if (p.handle == null) share(p) else openTikTok(p) }
+
+    /** We unlocked the phone ourselves: lock it again once nothing is left to post. */
+    private var unlockedByUs = false
+
+    private fun relockLater() {
+        if (!unlockedByUs) return
+        main.postDelayed({
+            if (active == null && queue.isEmpty() && unlockedByUs) {
+                unlockedByUs = false
+                if (android.os.Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            }
+        }, 20_000L)
+    }
+
+    // ---------- unlocking ----------
+
+    private fun unlockStep(p: Pending) {
+        if (!ScreenUnlock.locked(this)) {
+            unlockedByUs = true
+            p.pause(1200)
+            go(p)
+            return
+        }
+        if (System.currentTimeMillis() < p.waitUntil) return
+        if (p.pinTyped) {
+            // Typed, waited, still locked: the PIN is wrong. Stop typing it so the phone doesn't lock us out.
+            ScreenUnlock.markBad(this)
+            return fail(p, "PIN не подошёл, автоввод выключен. Проверьте PIN в Настройках → Разблокировка и сохраните заново.", null)
+        }
+        val roots = runCatching { windows.mapNotNull { it.root } }.getOrDefault(emptyList()) + listOfNotNull(rootInActiveWindow)
+        val pad = roots.firstNotNullOfOrNull { pinPad(it) }
+        val field = if (pad == null) roots.firstNotNullOfOrNull { r -> editable(r)?.takeIf { it.isPassword } } else null
+        if (pad == null && field == null) {
+            // Still the clock screen: ask again for the PIN pad.
+            if (!p.wakeAgain) { p.wakeAgain = true; runCatching { ScreenUnlock.wake(this) } }
+            p.pause(1500)
+            return
+        }
+        if (ScreenUnlock.isBad(this)) return fail(p, "Телефон заблокирован, а сохранённый PIN не подошёл в прошлый раз. Сохраните его заново в Настройках.", null)
+        val pin = ScreenUnlock.get(this)
+            ?: return fail(p, "Телефон заблокирован. Укажите PIN в Настройках → Разблокировка, чтобы Clipflow мог публиковать на заблокированном телефоне.", null)
+        p.pinTyped = true
+        p.progress()
+        p.pause(pin.length * 180L + 3500)
+        if (pad != null) {
+            pin.forEachIndexed { i, ch -> main.postDelayed({ pad[ch]?.let { click(it) } }, i * 180L) }
+            main.postDelayed({
+                if (ScreenUnlock.locked(this)) {
+                    val r = runCatching { windows.mapNotNull { it.root } }.getOrDefault(emptyList())
+                    r.firstNotNullOfOrNull { find(it, ENTER_KEY) ?: findById(it, "key_enter") }?.let { click(it) }
+                }
+            }, pin.length * 180L + 500)
+        } else if (field != null) {
+            field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, pin)
+            })
+            main.postDelayed({
+                if (android.os.Build.VERSION.SDK_INT >= 30) field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }, 400)
+        }
+    }
+
+    /** The lock screen's number pad: all ten digit keys, each clickable. */
+    private fun pinPad(root: AccessibilityNodeInfo): Map<Char, AccessibilityNodeInfo>? {
+        val keys = HashMap<Char, AccessibilityNodeInfo>()
+        walk(root) { n ->
+            if (!n.isVisibleToUser) return@walk
+            val t = (n.text ?: n.contentDescription)?.toString()?.trim() ?: return@walk
+            if (t.length == 1 && t[0].isDigit() && t[0] !in keys) {
+                (if (n.isClickable) n else clickableAncestor(n))?.let { keys[t[0]] = it }
+            }
+        }
+        return keys.takeIf { it.size == 10 }
+    }
+
+    private fun findById(root: AccessibilityNodeInfo, idEnd: String): AccessibilityNodeInfo? {
+        var hit: AccessibilityNodeInfo? = null
+        walk(root) { n -> if (hit == null && n.viewIdResourceName?.endsWith(idEnd) == true && n.isVisibleToUser) hit = n }
+        return hit
     }
 
     /**
@@ -127,7 +214,13 @@ class AutoPostService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val root = rootInActiveWindow
         if (now - p.startedAt - p.uploadWaitMs > TIMEOUT_MS) return fail(p, "Автопубликация не успела за ${TIMEOUT_MS / 60000} мин (этап: ${p.stage.label})", root)
-        if (now - p.stageSince > STALL_MS) return fail(p, "Застряло на этапе «${p.stage.label}»", root)
+        if (p.stage != Stage.UNLOCK && now - p.stageSince > STALL_MS) return fail(p, "Застряло на этапе «${p.stage.label}»", root)
+        if (p.stage == Stage.UNLOCK) {
+            if (now - p.stageSince > 25_000L) return fail(p, "Не удалось разблокировать экран", null)
+            unlockStep(p)
+            if (active === p) reschedule()
+            return
+        }
         if (root == null || root.packageName?.toString() !in PostActivity.TIKTOK_PACKAGES) return reschedule()
         if (now < p.waitUntil) return reschedule()
 
@@ -152,6 +245,7 @@ class AutoPostService : AccessibilityService() {
             Stage.MENU -> menuStep(p, root)
             Stage.POSTING -> postingStep(p, root)
             Stage.POSTED -> postedStep(p, root)
+            Stage.UNLOCK -> {}
         }
         if (active === p) reschedule()
     }
@@ -438,7 +532,7 @@ class AutoPostService : AccessibilityService() {
     }
 
     private enum class Stage(val label: String) {
-        PROFILE("проверка аккаунта"), PICK("смена аккаунта"), MENU("меню → смена аккаунта"), POSTING("редактор и подпись"), POSTED("публикация")
+        UNLOCK("разблокировка экрана"), PROFILE("проверка аккаунта"), PICK("смена аккаунта"), MENU("меню → смена аккаунта"), POSTING("редактор и подпись"), POSTED("публикация")
     }
 
     private class Pending(val clipId: String, val caption: String, val uri: Uri, val handle: String?) {
@@ -452,6 +546,8 @@ class AutoPostService : AccessibilityService() {
         var scrolls = 0
         /** time spent waiting for TikTok to finish uploading the previous video (not counted as "stuck") */
         var uploadWaitMs = 0L
+        var pinTyped = false
+        var wakeAgain = false
 
         fun moveTo(s: Stage) { stage = s; progress() }
         /** Something happened: reset the "stuck" timer. */
@@ -470,6 +566,7 @@ class AutoPostService : AccessibilityService() {
             "публикуется", "идёт публикация", "идет публикация", "пока видео",
         )
         private val UPLOAD_PERCENT = Regex("(post|upload|публик|загруз)[^\\n]{0,20}\\d{1,3}\\s?%")
+        private val ENTER_KEY = listOf("Enter", "Ввод", "OK", "ОК", "Готово", "Done")
         private val DISMISS = listOf("OK", "ОК", "Ok", "Got it", "Понятно", "Хорошо")
         private val HANDLE = Regex("^@[A-Za-z0-9._]{2,24}$")
         private val PROFILE_TAB = listOf("Profile", "Профиль", "Me", "Я")

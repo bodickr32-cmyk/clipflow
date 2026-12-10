@@ -56,6 +56,17 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Wakes the screen over the lock screen so a scheduled post can go out on a locked phone. -->
+        <activity
+            android:name=".share.UnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Optional auto-posting: taps "Next" and "Post" in the TikTok app for a clip Clipflow just opened. -->
         <service
             android:name=".share.AutoPostService"
