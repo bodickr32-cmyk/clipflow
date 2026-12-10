@@ -1,5 +1,6 @@
 package com.clipflow.app.ui
 
+import kotlinx.coroutines.launch
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -96,6 +97,7 @@ fun MakerScreen(state: AppState, onQueue: (List<String>) -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Нарезка", style = MaterialTheme.typography.headlineMedium)
                 SearchCard(state)
+                AutopilotCard(state)
                 SourcesCard(state)
                 SettingsCard(state.maker)
                 MakeCard(state)
@@ -217,6 +219,72 @@ private fun SearchCard(state: AppState) {
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = C.Violet, contentColor = C.Bg, disabledContainerColor = C.Surface2),
         ) { Text("Найти и нарезать ${m.count}", fontWeight = FontWeight.Bold) }
+    }
+}
+
+/** Scheduled autopilot: search → cut → queue across accounts, by itself every few hours. */
+@Composable
+private fun AutopilotCard(state: AppState) {
+    val ctx = LocalContext.current
+    val store = ClipflowApp.instance.store
+    val m = state.maker
+    fun set(change: (MakerSettings) -> MakerSettings) {
+        store.update { it.copy(maker = change(it.maker)) }
+        com.clipflow.app.work.AutopilotWorker.apply(ctx)
+    }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Автопилот по расписанию", fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (m.searchQuery.isBlank()) "Сначала задайте запрос в поиске выше"
+                    else "Запрос: «${m.searchQuery}»",
+                    style = MaterialTheme.typography.bodySmall, color = C.Muted,
+                )
+            }
+            Switch(
+                checked = m.autoEnabled,
+                onCheckedChange = { on -> set { it.copy(autoEnabled = on) } },
+                enabled = m.searchQuery.isNotBlank() || m.autoEnabled,
+                colors = SwitchDefaults.colors(checkedTrackColor = C.Lime, checkedThumbColor = C.Bg),
+            )
+        }
+        if (!m.autoEnabled) return@Card
+        Text("Как часто", style = MaterialTheme.typography.bodySmall)
+        Chips(listOf(6, 12, 24, 48), m.autoEveryHours, { if (it < 24) "каждые $it ч" else if (it == 24) "раз в день" else "раз в 2 дня" }) { v ->
+            set { it.copy(autoEveryHours = v) }
+        }
+        Text("Клипов за раз", style = MaterialTheme.typography.bodySmall)
+        Chips(listOf(1, 2, 3, 5, 8), m.autoClips, { "$it" }) { v -> set { it.copy(autoClips = v) } }
+        Text("Между публикациями", style = MaterialTheme.typography.bodySmall)
+        Chips(listOf(30, 60, 120, 240), m.autoGapMin, { if (it < 60) "$it мин" else "${it / 60} ч" }) { v -> set { it.copy(autoGapMin = v) } }
+        if (state.accounts.isNotEmpty()) {
+            Text("Аккаунты (каждому свой клип по очереди)", style = MaterialTheme.typography.bodySmall)
+            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                state.accounts.forEach { a ->
+                    val on = m.autoAccounts.isEmpty() || a.openId in m.autoAccounts
+                    FilterChip(
+                        selected = on,
+                        onClick = {
+                            set { st ->
+                                val cur = if (st.autoAccounts.isEmpty()) state.accounts.map { it.openId } else st.autoAccounts
+                                val next = if (on) cur - a.openId else cur + a.openId
+                                // all selected = stored as "all", so new accounts join automatically
+                                st.copy(autoAccounts = if (next.toSet() == state.accounts.map { it.openId }.toSet()) emptyList() else next)
+                            }
+                        },
+                        label = { Text("@" + a.displayName) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = C.Lime, selectedLabelColor = C.Bg),
+                    )
+                }
+            }
+        }
+        Text(
+            "Первый запуск — в ближайшие минуты, дальше по расписанию (при интернете и заряде). " +
+                "Нарезка идёт с текущими настройками и баннером, описание — последнее использованное. " +
+                "Публикует автопостер, если телефон разблокирован; иначе придёт уведомление.",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
@@ -361,6 +429,7 @@ private fun VideoBannerRow(m: MakerSettings, set: ((MakerSettings) -> MakerSetti
         }
     }
     if (m.bannerVideoUri.isNotBlank()) {
+        BannerPreview(m)
         Text("Когда вставлять", style = MaterialTheme.typography.bodySmall)
         Chips(listOf(0.25f, 0.5f, 0.75f), m.bannerAt, {
             when (it) { 0.25f -> "в начале"; 0.5f -> "в середине"; else -> "ближе к концу" }
@@ -371,6 +440,56 @@ private fun VideoBannerRow(m: MakerSettings, set: ((MakerSettings) -> MakerSetti
             "Клип замрёт и размоется, по центру пойдёт баннер со своим звуком (до 10 с). " +
                 "Однотонный фон (зелёнка, чёрный, белый) и пустые края уберутся сами.",
             style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+/** "Превью": one still of the banner insert, made with the same filters as the real thing. */
+@Composable
+private fun BannerPreview(m: MakerSettings) {
+    val ctx = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var making by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf<Bitmap?>(null) }
+    var err by remember { mutableStateOf<String?>(null) }
+    OutlinedButton(
+        onClick = {
+            making = true; err = null
+            scope.launch {
+                try {
+                    val src = ClipflowApp.instance.store.current.sources.firstOrNull()?.uri
+                    val f = com.clipflow.app.maker.BannerInsert.preview(ctx, m, src)
+                    shown = withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(f.path) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    err = "Превью не получилось: ${e.message}"
+                } finally {
+                    making = false
+                }
+            }
+        },
+        enabled = !making && !Maker.busy,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (making) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = C.Lime)
+            Spacer(Modifier.width(8.dp))
+            Text("Готовлю превью…")
+        } else Text("Превью баннера")
+    }
+    err?.let { Text(it, color = C.Red, style = MaterialTheme.typography.bodySmall) }
+    shown?.let { bmp ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { shown = null },
+            confirmButton = { TextButton(onClick = { shown = null }) { Text("Закрыть") } },
+            text = {
+                Image(
+                    bmp.asImageBitmap(), contentDescription = "Превью баннера",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(9f / 16f).clip(RoundedCornerShape(12.dp)),
+                )
+            },
         )
     }
 }

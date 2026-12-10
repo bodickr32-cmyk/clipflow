@@ -14,8 +14,8 @@ android {
         applicationId = "com.clipflow.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 602
-        versionName = "0.6.2"
+        versionCode = 603
+        versionName = "0.6.3"
         // GitHub repository ("owner/name") whose Releases carry new APKs; set in gradle.properties.
         val updateRepo = providers.gradleProperty("clipflow.updateRepo").getOrElse("")
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")

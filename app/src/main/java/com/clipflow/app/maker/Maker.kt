@@ -110,7 +110,28 @@ object Maker {
     }
 
     /** Autopilot: search → download the most-watched [MakerSettings.autoTake] results → cut [count] clips. */
-    fun autopilot(ctx: Context, count: Int) = run("Ищу на YouTube") {
+    fun autopilot(ctx: Context, count: Int) = run("Ищу на YouTube") { autopilotBody(ctx, count) }
+
+    /**
+     * Scheduled autopilot (from a background worker): the same search → download → cut, in the caller's
+     * coroutine. Returns the new clip files. Throws [IllegalStateException] if the maker is already busy.
+     */
+    suspend fun autopilotNow(ctx: Context, count: Int): List<File> = withContext(Dispatchers.Main) {
+        if (busy) throw IllegalStateException("Нарезчик занят — автопилот попробует в следующий раз")
+        busy = true; error = null; stage = "Автопилот: ищу на YouTube"; progress = 0f
+        job = coroutineContext[Job]
+        try {
+            autopilotBody(ctx, count)
+        } catch (e: CancellationException) {
+            stage = "Остановлено"; throw e
+        } catch (e: Exception) {
+            error = "Автопилот: " + (e.message ?: e.javaClass.simpleName); stage = ""; throw e
+        } finally {
+            busy = false; dlProcess = null; progress = 0f
+        }
+    }
+
+    private suspend fun autopilotBody(ctx: Context, count: Int): List<File> {
         val take = searchNow(ctx).sortedByDescending { it.views }.take(store.current.maker.autoTake)
         if (take.isEmpty()) throw IllegalStateException("Ничего подходящего не нашлось — измените запрос")
         for ((i, f) in take.withIndex()) {
@@ -119,7 +140,7 @@ object Maker {
             downloadOne(ctx, f.url)
             found = found - f
         }
-        makeClips(ctx, count)
+        return makeClips(ctx, count)
     }
 
     fun addFile(ctx: Context, uri: Uri) = run("Добавляю видео") {
@@ -162,7 +183,7 @@ object Maker {
     /** Cuts [count] clips spread over all sources (round-robin), each at the best moment not used before. */
     fun generate(ctx: Context, count: Int) = run("Ищу лучшие моменты") { makeClips(ctx, count) }
 
-    private suspend fun makeClips(ctx: Context, count: Int) {
+    private suspend fun makeClips(ctx: Context, count: Int): List<File> {
         val settings = store.current.maker
         val sources = store.current.sources
         if (sources.isEmpty()) throw IllegalStateException("Добавьте видео: ссылку YouTube или файл")
@@ -192,6 +213,7 @@ object Maker {
             BannerInsert.prepare(ctx, settings.bannerVideoUri)
         }
         val dir = clipsDir(ctx)
+        val made = mutableListOf<File>()
         for ((n, pair) in ordered.withIndex()) {
             val (s, start) = pair
             stage = "Клип ${n + 1} из ${ordered.size}"
@@ -216,9 +238,11 @@ object Maker {
             store.update { st ->
                 st.copy(sources = st.sources.map { if (it.id == s.id) it.copy(used = it.used + start) else it })
             }
+            made += out
             outputsVersion++
         }
         stage = "Готово: ${ordered.size} клипов"
+        return made
     }
 
     private fun nextNumber(dir: File): Int =

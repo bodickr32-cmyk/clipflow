@@ -34,6 +34,12 @@ object BannerInsert {
         val key: Int?,
         /** how far from [key] a colour may be and still go transparent (ffmpeg colorkey similarity) */
         val keySimilarity: Float = 0.28f,
+        /**
+         * Plain (non green-screen) background: a still mask, white = keep, black = transparent, made by
+         * filling the background inward from the banner's edges. Dark/light parts inside the banner are
+         * not reached by the fill, so they stay. When set, [key] is not used.
+         */
+        val mask: File? = null,
     )
 
     /** Copies the banner next to the clips (ffmpeg needs a file path) and analyses it. */
@@ -58,11 +64,49 @@ object BannerInsert {
             // Green/blue screen: keyed generously. Any other plain background (black, white…): keyed tightly,
             // so only the background itself goes and darker/lighter parts of characters stay.
             val crop = if (bg == null) null else borderCrop(frames, bg)
-            val similarity = if (bg != null && isChromaScreen(bg)) 0.28f else 0.09f
-            Prepared(file, min(durMs / 1000.0, MAX_SEC), hasAudio(file), crop, bg, similarity)
+            val chroma = bg != null && isChromaScreen(bg)
+            val mask = if (bg != null && !chroma) edgeMask(ctx, frames, bg, file) else null
+            Prepared(file, min(durMs / 1000.0, MAX_SEC), hasAudio(file), crop, bg.takeIf { chroma }, 0.28f, mask)
         } finally {
             r.release()
         }
+    }
+
+    /**
+     * Background = pixels of the background colour in every sampled frame that are connected to the edge
+     * of the banner. Returns a PNG mask (same size as the frames) or null if nothing would go.
+     */
+    private fun edgeMask(ctx: Context, frames: List<Bitmap>, bg: Int, file: File): File? {
+        val w = frames[0].width; val h = frames[0].height
+        if (frames.any { it.width != w || it.height != h }) return null
+        val isBg = BooleanArray(w * h) { true }
+        val px = IntArray(w * h)
+        for (f in frames) {
+            f.getPixels(px, 0, w, 0, 0, w, h)
+            for (i in px.indices) if (isBg[i] && dist(px[i], bg) >= 45) isBg[i] = false
+        }
+        val out = BooleanArray(w * h) // true = transparent
+        val stack = IntArray(w * h)
+        var sp = 0
+        fun seed(i: Int) { if (isBg[i] && !out[i]) { out[i] = true; stack[sp++] = i } }
+        for (x in 0 until w) { seed(x); seed((h - 1) * w + x) }
+        for (y in 0 until h) { seed(y * w); seed(y * w + w - 1) }
+        var count = 0
+        while (sp > 0) {
+            val i = stack[--sp]; count++
+            val x = i % w; val y = i / w
+            if (x > 0) seed(i - 1)
+            if (x < w - 1) seed(i + 1)
+            if (y > 0) seed(i - w)
+            if (y < h - 1) seed(i + w)
+        }
+        if (count < w * h / 50) return null // hardly any background: leave the banner as it is
+        for (i in px.indices) px[i] = if (out[i]) Color.BLACK else Color.WHITE
+        val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        val m = File(ctx.cacheDir, file.nameWithoutExtension + "_mask.png")
+        m.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        return m
     }
 
     private fun cornerColors(b: Bitmap): List<Int> {
@@ -189,13 +233,11 @@ object BannerInsert {
             "[0:v]$vNorm[v];" + if (clipAudio) "[0:a]$norm,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.22[a]" else "[1:a]$norm[a]",
             "-map", "[v]", "-map", "[a]",
         )
-        val bannerChain = buildString {
-            append("[1:v]fps=$fps,setpts=PTS-STARTPTS")
-            b.crop?.let { append(",crop=${it.width()}:${it.height()}:${it.left}:${it.top}") }
-            b.key?.let { append(",colorkey=0x%06X:%.2f:0.03".format(Locale.US, it and 0xFFFFFF, b.keySimilarity)) }
-            append(",scale=$bw:$bh:force_original_aspect_ratio=decrease:flags=bicubic,format=yuva420p,trim=duration=${n(dur)}[bn]")
-        }
-        val middle = listOf("-ss", n(at), "-t", "0.5", "-i", clip.path, "-i", b.file.path) +
+        val mask = b.mask?.takeIf { maskSize(it) != null }
+        val bannerChain = bannerFilter(b, mask, fps, bw, bh, "1", "2", "trim=duration=${n(dur)}")
+        val maskInput = if (mask != null) listOf("-i", mask.path) else emptyList()
+        val silenceIdx = 2 + (if (maskInput.isEmpty()) 0 else 1)
+        val middle = listOf("-ss", n(at), "-t", "0.5", "-i", clip.path, "-i", b.file.path) + maskInput +
             (if (b.hasAudio) emptyList() else silence(dur)) + listOf(
             "-filter_complex", listOf(
                 // blurred once, at quarter size (same look, a fraction of the work), then repeated
@@ -204,7 +246,7 @@ object BannerInsert {
                     "trim=end_frame=${(dur * fps).toInt()},setpts=N/$fps/TB[fz]",
                 bannerChain,
                 "[fz][bn]overlay=(W-w)/2:(H-h)/2:eof_action=pass:shortest=0,format=yuv420p,setsar=1[v]",
-                if (b.hasAudio) "[1:a]$norm,asetpts=PTS-STARTPTS,apad,atrim=duration=${n(dur)}[a]" else "[2:a]$norm[a]",
+                if (b.hasAudio) "[1:a]$norm,asetpts=PTS-STARTPTS,apad,atrim=duration=${n(dur)}[a]" else "[$silenceIdx:a]$norm[a]",
             ).joinToString(";"),
             "-map", "[v]", "-map", "[a]", "-t", n(dur),
         )
@@ -241,6 +283,72 @@ object BannerInsert {
         } finally {
             listOf(partA, partM, partB, list, out).forEach { it.delete() }
         }
+    }
+
+    private fun maskSize(m: File): Pair<Int, Int>? =
+        android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            .also { android.graphics.BitmapFactory.decodeFile(m.path, it) }
+            .let { if (it.outWidth > 0) it.outWidth to it.outHeight else null }
+
+    /**
+     * The banner's filter chain, ending in [bn]: background removed (mask or colour key), empty borders
+     * cropped, fitted into [bw]×[bh]. Shared by the real insert and the preview so both look the same.
+     */
+    private fun bannerFilter(b: Prepared, mask: File?, fps: Int, bw: Int, bh: Int, bannerIn: String, maskIn: String, tail: String) =
+        buildString {
+            val ms = mask?.let { maskSize(it) }
+            if (ms != null) {
+                val (mw, mh) = ms
+                // the mask is cut out of the banner's own frames, so scale the video to exactly its size
+                append("[$bannerIn:v]fps=$fps,setpts=PTS-STARTPTS,scale=$mw:$mh,format=yuv420p[bv];")
+                append("[$maskIn:v]format=gray,scale=$mw:$mh,gblur=sigma=1.2[mk];") // soft 1-2 px edge
+                append("[bv][mk]alphamerge")
+            } else {
+                append("[$bannerIn:v]fps=$fps,setpts=PTS-STARTPTS")
+            }
+            b.crop?.let { append(",crop=${it.width()}:${it.height()}:${it.left}:${it.top}") }
+            b.key?.let { append(",colorkey=0x%06X:%.2f:0.03".format(Locale.US, it and 0xFFFFFF, b.keySimilarity)) }
+            append(",scale=$bw:$bh:force_original_aspect_ratio=decrease:flags=bicubic,format=yuva420p,$tail[bn]")
+        }
+
+    /**
+     * One still of what the insert will look like: a frame of the first source (filled and blurred like the
+     * frozen frame), the banner over it as it will be cut and sized. Returns a PNG in the cache.
+     */
+    suspend fun preview(ctx: Context, settings: com.clipflow.app.data.MakerSettings, sourceUri: String?): File {
+        val b = prepare(ctx, settings.bannerVideoUri)
+        val W = ClipRenderer.W; val H = ClipRenderer.H
+        val bg = File(ctx.cacheDir, "preview_bg.png")
+        withContext(Dispatchers.IO) {
+            val frame = sourceUri?.let { u ->
+                runCatching {
+                    MediaMetadataRetriever().run {
+                        try {
+                            setDataSource(ctx, Uri.parse(u))
+                            val d = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+                            getFrameAtTime(d * 500, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        } finally { release() }
+                    }
+                }.getOrNull()
+            } ?: Bitmap.createBitmap(270, 480, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(60, 70, 90)) }
+            bg.outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        }
+        val bw = ((W * settings.bannerVideoWidth.coerceIn(0.4f, 1f)).toInt() / 2) * 2
+        val bh = ((H * 0.8f).toInt() / 2) * 2
+        val mask = b.mask?.takeIf { maskSize(it) != null }
+        val at = String.format(Locale.US, "%.2f", min(1.0, b.durationSec / 2))
+        val out = File(ctx.cacheDir, "banner_preview.png")
+        Ffmpeg.run(ctx, listOf("-i", bg.path, "-ss", at, "-i", b.file.path) +
+            (if (mask != null) listOf("-i", mask.path) else emptyList()) + listOf(
+            "-filter_complex", listOf(
+                "[0:v]scale=$W:$H:force_original_aspect_ratio=increase,crop=$W:$H,scale=270:480,gblur=sigma=5," +
+                    "eq=brightness=-0.07,scale=$W:$H:flags=bilinear,format=yuv420p[fz]",
+                bannerFilter(b, mask, 30, bw, bh, "1", "2", "null"),
+                "[fz][bn]overlay=(W-w)/2:(H-h)/2,scale=540:960[v]",
+            ).joinToString(";"),
+            "-map", "[v]", "-frames:v", "1", out.path,
+        ))
+        return out
     }
 
     /** temporary pieces end with this (hidden from the clip list like unfinished renders) */

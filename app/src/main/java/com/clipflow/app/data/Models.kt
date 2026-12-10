@@ -122,6 +122,14 @@ data class MakerSettings(
     val bannerVideoUri: String = "",
     val bannerAt: Float = 0.5f,
     val bannerVideoWidth: Float = 0.9f,
+    /** Scheduled autopilot: every [autoEveryHours] find → download → cut [autoClips] clips → queue them. */
+    val autoEnabled: Boolean = false,
+    val autoEveryHours: Int = 24,
+    val autoClips: Int = 3,
+    /** minutes between the queued clips' post times */
+    val autoGapMin: Int = 60,
+    /** accounts the clips go to, one clip each in turn (empty = all accounts) */
+    val autoAccounts: List<String> = emptyList(),
     /** YouTube search: last query, only Creative Commons videos, shortest video worth cutting (minutes) */
     val searchQuery: String = "",
     val ccOnly: Boolean = true,
