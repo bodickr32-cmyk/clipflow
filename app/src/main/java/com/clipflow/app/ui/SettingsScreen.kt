@@ -64,6 +64,9 @@ fun SettingsScreen(state: AppState) {
         Text("Настройки", style = MaterialTheme.typography.headlineMedium)
         AutoPostCard()
         UnlockCard()
+        OutlinedButton(onClick = { Permissions.showAgain.value = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Проверить разрешения")
+        }
         Spacer(Modifier.height(8.dp))
         Text("TikTok API (необязательно)", style = MaterialTheme.typography.titleMedium)
         Text(

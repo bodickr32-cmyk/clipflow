@@ -26,10 +26,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         login = TikTokLogin(this)
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-                .launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
         setContent { ClipflowTheme { AppRoot(onAddAccount = ::startLogin, loggingIn = loggingIn.value) } }
         handleAuth(intent)
     }

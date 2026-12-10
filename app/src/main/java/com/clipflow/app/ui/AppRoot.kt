@@ -57,6 +57,7 @@ fun AppRoot(onAddAccount: () -> Unit, loggingIn: Boolean) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { UpdateState.check(ctx, scope, quiet = true) }
     UpdateDialog()
+    PermissionsGate()
 
     Box(Modifier.fillMaxSize().background(C.Bg).statusBarsPadding()) {
         if (composing) {
