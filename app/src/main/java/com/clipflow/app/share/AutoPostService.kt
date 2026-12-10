@@ -92,8 +92,12 @@ class AutoPostService : AccessibilityService() {
         } else if (error != null) {
             notifyError(p, error)
         }
-        // Let TikTok settle before the next clip.
-        main.postDelayed({ startNext() }, 2000)
+        // Let TikTok settle before the next clip. If the next one goes to another account, give the upload
+        // of this one a head start: TikTok refuses to switch accounts while it is still uploading.
+        val next = queue.peek()
+        val otherAccount = status == ClipStatus.PUBLISHED && next != null && next.handle != null &&
+            !next.handle.equals(p.handle, ignoreCase = true)
+        main.postDelayed({ startNext() }, if (otherAccount) 15_000L else 2000L)
     }
 
     private fun fail(p: Pending, why: String, root: AccessibilityNodeInfo?) {
@@ -122,10 +126,25 @@ class AutoPostService : AccessibilityService() {
         val p = active ?: return
         val now = System.currentTimeMillis()
         val root = rootInActiveWindow
-        if (now - p.startedAt > TIMEOUT_MS) return fail(p, "Автопубликация не успела за ${TIMEOUT_MS / 60000} мин (этап: ${p.stage.label})", root)
+        if (now - p.startedAt - p.uploadWaitMs > TIMEOUT_MS) return fail(p, "Автопубликация не успела за ${TIMEOUT_MS / 60000} мин (этап: ${p.stage.label})", root)
         if (now - p.stageSince > STALL_MS) return fail(p, "Застряло на этапе «${p.stage.label}»", root)
         if (root == null || root.packageName?.toString() !in PostActivity.TIKTOK_PACKAGES) return reschedule()
         if (now < p.waitUntil) return reschedule()
+
+        // Switching accounts while TikTok still uploads the last video: it says "wait until it's uploaded".
+        // Close that note and wait, without counting it as a failed switch.
+        if (p.stage == Stage.PROFILE || p.stage == Stage.PICK || p.stage == Stage.MENU) {
+            // Only matters when a switch is needed: on the right account the post can go ahead.
+            val onTarget = p.stage == Stage.PROFILE && currentHandle(root)?.equals(p.handle, ignoreCase = true) == true
+            if (!onTarget && uploadBusy(root)) {
+                if (p.uploadWaitMs > UPLOAD_WAIT_MAX) return fail(p, "TikTok слишком долго загружает предыдущее видео", root)
+                find(root, DISMISS)?.let { click(it) }
+                p.uploadWaitMs += UPLOAD_POLL
+                p.progress(); p.pause(UPLOAD_POLL)
+                if (p.stage != Stage.PROFILE) { performGlobalAction(GLOBAL_ACTION_BACK); p.moveTo(Stage.PROFILE) }
+                return reschedule()
+            }
+        }
 
         when (p.stage) {
             Stage.PROFILE -> profileStep(p, root)
@@ -333,6 +352,18 @@ class AutoPostService : AccessibilityService() {
         return null
     }
 
+    /** TikTok is still uploading/posting the previous video (a "please wait" note or a progress line). */
+    private fun uploadBusy(root: AccessibilityNodeInfo): Boolean {
+        var busy = false
+        walk(root) { n ->
+            if (busy || !n.isVisibleToUser) return@walk
+            val t = (n.text ?: n.contentDescription)?.toString()?.lowercase() ?: return@walk
+            if (t.length > 300) return@walk
+            busy = UPLOAD_WORDS.any { it in t } || UPLOAD_PERCENT.containsMatchIn(t)
+        }
+        return busy
+    }
+
     /** Short labels of visible clickable things, for error messages. */
     private fun visibleLabels(root: AccessibilityNodeInfo): List<String> {
         val out = LinkedHashSet<String>()
@@ -419,6 +450,8 @@ class AutoPostService : AccessibilityService() {
         var switchTries = 0
         var postClicks = 0
         var scrolls = 0
+        /** time spent waiting for TikTok to finish uploading the previous video (not counted as "stuck") */
+        var uploadWaitMs = 0L
 
         fun moveTo(s: Stage) { stage = s; progress() }
         /** Something happened: reset the "stuck" timer. */
@@ -429,6 +462,15 @@ class AutoPostService : AccessibilityService() {
     companion object {
         private const val TIMEOUT_MS = 2 * 60_000L
         private const val STALL_MS = 20_000L
+        private const val UPLOAD_POLL = 5_000L
+        private const val UPLOAD_WAIT_MAX = 10 * 60_000L
+        private val UPLOAD_WORDS = listOf(
+            "wait until", "until your video", "until the video", "video is uploading", "is being uploaded",
+            "uploading", "still posting", "подождите", "дождитесь", "загружается", "загрузка видео",
+            "публикуется", "идёт публикация", "идет публикация", "пока видео",
+        )
+        private val UPLOAD_PERCENT = Regex("(post|upload|публик|загруз)[^\\n]{0,20}\\d{1,3}\\s?%")
+        private val DISMISS = listOf("OK", "ОК", "Ok", "Got it", "Понятно", "Хорошо")
         private val HANDLE = Regex("^@[A-Za-z0-9._]{2,24}$")
         private val PROFILE_TAB = listOf("Profile", "Профиль", "Me", "Я")
         private val SWITCH = listOf("Switch account", "Switch accounts", "Сменить аккаунт", "Переключить аккаунт", "Переключение аккаунтов")
