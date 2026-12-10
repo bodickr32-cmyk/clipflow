@@ -86,6 +86,7 @@ class AutoPostService : AccessibilityService() {
 
     private fun unlockStep(p: Pending) {
         if (!ScreenUnlock.locked(this)) {
+            ScreenUnlock.doneWaking(this)
             unlockedByUs = true
             p.pause(1200)
             go(p)
@@ -171,6 +172,7 @@ class AutoPostService : AccessibilityService() {
     private fun finish(p: Pending, status: ClipStatus, error: String?) {
         if (active !== p) return
         active = null
+        ScreenUnlock.doneWaking(this)
         main.removeCallbacks(tick)
         val store = ClipflowApp.instance.store
         store.updateClip(p.clipId) { it.copy(status = status, error = error) }

@@ -32,6 +32,18 @@ import java.util.concurrent.TimeUnit
 /** Uploads one queued clip to its account's TikTok inbox at the scheduled time. */
 class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
 
+    /** Needed for expedited work on Android 11 and older (started by [PostAlarmReceiver]). */
+    override suspend fun getForegroundInfo(): androidx.work.ForegroundInfo {
+        val n = NotificationCompat.Builder(applicationContext, ClipflowApp.CHANNEL_WORK)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Публикация ролика")
+            .setOngoing(true)
+            .build()
+        return if (android.os.Build.VERSION.SDK_INT >= 29)
+            androidx.work.ForegroundInfo(7304, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else androidx.work.ForegroundInfo(7304, n)
+    }
+
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val app = applicationContext as ClipflowApp
         val store = app.store
@@ -138,10 +150,13 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                 .addTag("upload")
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork("clip-${clip.id}", ExistingWorkPolicy.REPLACE, req)
+            // WorkManager alone is held back for a long time when the phone sleeps; the alarm is on time.
+            PostAlarm.set(context, clip)
         }
 
         fun cancel(context: Context, clipId: String) {
             WorkManager.getInstance(context).cancelUniqueWork("clip-$clipId")
+            PostAlarm.cancel(context, clipId)
         }
     }
 }

@@ -1,6 +1,14 @@
 package com.clipflow.app.share
 
+import android.Manifest
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.pm.PackageManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.clipflow.app.ClipflowApp
+import com.clipflow.app.R
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
@@ -81,8 +89,41 @@ object ScreenUnlock {
 
     /** Turns the screen on and brings up the unlock screen (PIN pad); the auto-poster types the PIN. */
     fun wake(ctx: Context) {
-        ctx.startActivity(Intent(ctx, UnlockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        // 1) Turn the screen on directly.
+        runCatching {
+            @Suppress("DEPRECATION")
+            ctx.getSystemService(PowerManager::class.java).newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "clipflow:screen",
+            ).acquire(20_000)
+        }
+        val open = Intent(ctx, UnlockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        // 2) Open the unlock screen over the lock screen.
+        runCatching { ctx.startActivity(open) }
+        // 3) Full-screen notification: the way alarm clocks wake the phone; works where 1 and 2 are blocked.
+        runCatching {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                Build.VERSION.SDK_INT >= 33) return@runCatching
+            val pi = PendingIntent.getActivity(ctx, 7303, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = NotificationCompat.Builder(ctx, ClipflowApp.CHANNEL_WAKE)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("Clipflow публикует ролик")
+                .setContentText("Разблокирую экран для публикации")
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setFullScreenIntent(pi, true)
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .setTimeoutAfter(90_000)
+                .build()
+            NotificationManagerCompat.from(ctx).notify(WAKE_ID, n)
+        }
     }
+
+    private const val WAKE_ID = 7303
+
+    /** Done waking (unlocked or gave up): remove the full-screen notification. */
+    fun doneWaking(ctx: Context) = NotificationManagerCompat.from(ctx).cancel(WAKE_ID)
 }
 
 /** Invisible: wakes the screen over the lock screen and asks the system to dismiss it. */

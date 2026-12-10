@@ -105,6 +105,20 @@ private fun needs(requestNotifications: () -> Unit): List<Need> = buildList {
             )
         },
     )
+    if (Build.VERSION.SDK_INT >= 34) add(
+        Need(
+            "fullscreen", "Включение экрана",
+            "Чтобы Clipflow мог включить экран заблокированного телефона, когда пора публиковать.",
+            { it.getSystemService(android.app.NotificationManager::class.java).canUseFullScreenIntent() },
+        ) { launch(it, Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${it.packageName}")), appDetails(it)) },
+    )
+    if (Build.VERSION.SDK_INT in 31..32) add(
+        Need(
+            "alarm", "Точное время",
+            "Чтобы посты выходили ровно по расписанию, даже когда телефон спит.",
+            { it.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() },
+        ) { launch(it, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${it.packageName}")), appDetails(it)) },
+    )
     add(
         Need(
             "install", "Установка обновлений",
