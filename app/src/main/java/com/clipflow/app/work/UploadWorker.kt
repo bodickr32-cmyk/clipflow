@@ -58,7 +58,13 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             // With auto-posting on, the accessibility service lets Clipflow open TikTok by itself
             // (Android allows it for apps with an enabled accessibility service), but only on an unlocked screen.
             if (AutoPostService.isEnabled(applicationContext) && screenUnlocked()) {
-                runCatching { applicationContext.startActivity(PostActivity.intent(applicationContext, clip.id)) }
+                // Straight into the auto-poster's queue: several clips due at once (one video → two accounts)
+                // are posted one after another. Starting the trampoline activity twice at the same moment
+                // lost the second one.
+                val handle = acc?.takeIf { it.kind == AccountKind.APP }?.displayName
+                if (!AutoPostService.enqueue(clip.id, clip.caption, Uri.parse(clip.uri), handle)) {
+                    runCatching { applicationContext.startActivity(PostActivity.intent(applicationContext, clip.id)) }
+                }
             }
             return@withContext Result.success()
         }

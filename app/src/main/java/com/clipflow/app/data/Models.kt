@@ -138,4 +138,6 @@ data class AppState(
     val tiktok: TikTokApp = TikTokApp(),
     val sources: List<Source> = emptyList(),
     val maker: MakerSettings = MakerSettings(),
+    /** the caption used last time, offered again for the next post */
+    val lastCaption: String = "",
 )

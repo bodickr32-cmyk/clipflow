@@ -32,6 +32,8 @@ object BannerInsert {
         val crop: android.graphics.Rect?,
         /** background colour to key out, or null to keep the frame as is */
         val key: Int?,
+        /** how far from [key] a colour may be and still go transparent (ffmpeg colorkey similarity) */
+        val keySimilarity: Float = 0.28f,
     )
 
     /** Copies the banner next to the clips (ffmpeg needs a file path) and analyses it. */
@@ -53,11 +55,11 @@ object BannerInsert {
             }
             // Only a solid colour that all four corners of every sampled frame share counts as background.
             val bg = backgroundColor(frames)
-            // Key it out only when it is a real green/blue screen; a black/white/any other background stays,
-            // so dark parts of characters or of the picture are never punched out.
-            val key = bg?.takeIf { isChromaScreen(it) }
+            // Green/blue screen: keyed generously. Any other plain background (black, white…): keyed tightly,
+            // so only the background itself goes and darker/lighter parts of characters stay.
             val crop = if (bg == null) null else borderCrop(frames, bg)
-            Prepared(file, min(durMs / 1000.0, MAX_SEC), hasAudio(file), crop, key)
+            val similarity = if (bg != null && isChromaScreen(bg)) 0.28f else 0.09f
+            Prepared(file, min(durMs / 1000.0, MAX_SEC), hasAudio(file), crop, bg, similarity)
         } finally {
             r.release()
         }
@@ -190,7 +192,7 @@ object BannerInsert {
         val bannerChain = buildString {
             append("[1:v]fps=$fps,setpts=PTS-STARTPTS")
             b.crop?.let { append(",crop=${it.width()}:${it.height()}:${it.left}:${it.top}") }
-            b.key?.let { append(",colorkey=0x%06X:0.28:0.08".format(it and 0xFFFFFF)) }
+            b.key?.let { append(",colorkey=0x%06X:%.2f:0.03".format(Locale.US, it and 0xFFFFFF, b.keySimilarity)) }
             append(",scale=$bw:$bh:force_original_aspect_ratio=decrease:flags=bicubic,format=yuva420p,trim=duration=${n(dur)}[bn]")
         }
         val middle = listOf("-ss", n(at), "-t", "0.5", "-i", clip.path, "-i", b.file.path) +

@@ -20,6 +20,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.clipflow.app.ClipflowApp
 import com.clipflow.app.R
+import com.clipflow.app.data.AccountKind
 import com.clipflow.app.data.ClipStatus
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -51,7 +52,7 @@ class AutoPostService : AccessibilityService() {
 
     private fun startNext() {
         if (active != null) return
-        val p = queue.poll() ?: return
+        val p = queue.poll() ?: dueReadyClip() ?: return
         val store = ClipflowApp.instance.store
         if (store.clip(p.clipId) == null) return startNext()
         p.startedAt = System.currentTimeMillis()
@@ -60,6 +61,25 @@ class AutoPostService : AccessibilityService() {
         if (p.handle == null) share(p) else openTikTok(p)
         reschedule()
     }
+
+    /**
+     * Safety net: a clip whose time has come but that never reached the queue (its start was lost),
+     * picked up once the previous one is done. Only app-posted clips, oldest first.
+     */
+    private fun dueReadyClip(): Pending? {
+        val store = ClipflowApp.instance.store
+        val now = System.currentTimeMillis()
+        val clip = store.current.clips
+            .filter { it.status == ClipStatus.READY && it.scheduledAt <= now && now - it.scheduledAt < 2 * 3600_000L && it.id !in tried }
+            .filter { c -> store.account(c.accountOpenId)?.kind != AccountKind.API }
+            .minByOrNull { it.scheduledAt } ?: return null
+        tried += clip.id // never loop on the same clip
+        val handle = store.account(clip.accountOpenId)?.takeIf { it.kind == AccountKind.APP }?.displayName
+            ?.trim()?.removePrefix("@")?.takeIf { HANDLE.matches("@$it") }
+        return Pending(clip.id, clip.caption, Uri.parse(clip.uri), handle)
+    }
+
+    private val tried = HashSet<String>()
 
     private fun finish(p: Pending, status: ClipStatus, error: String?) {
         if (active !== p) return
@@ -202,6 +222,8 @@ class AutoPostService : AccessibilityService() {
 
     /** Editor ("Next") or the post screen (description + "Post"): act on whichever is showing. */
     private fun postingStep(p: Pending, root: AccessibilityNodeInfo) {
+        // "Confirm that Everyone can see your post" and similar: it only shows after Post was pressed.
+        find(root, CONFIRM)?.let { click(it); p.progress(); p.moveTo(Stage.POSTED); p.pause(1200); return }
         val field = editable(root)
         val post = find(root, POST)
         val keyboard = keyboardOpen()
@@ -229,6 +251,7 @@ class AutoPostService : AccessibilityService() {
 
     private fun postedStep(p: Pending, root: AccessibilityNodeInfo) {
         find(root, POST_NOW)?.let { click(it); p.progress(); p.pause(1200); return }
+        find(root, CONFIRM)?.let { click(it); p.progress(); p.pause(1200); return }
         val stillThere = editable(root) != null && find(root, POST) != null
         if (!stillThere) return finish(p, ClipStatus.PUBLISHED, null)
         // Still on the post screen: TikTok didn't take the tap (or is processing). Try once more, then go back to posting.
@@ -414,6 +437,8 @@ class AutoPostService : AccessibilityService() {
         private val NEXT = listOf("Next", "Далее", "Дальше")
         private val POST = listOf("Post", "Опубликовать", "Publish", "Опубликовать видео")
         private val DRAFTS = listOf("Drafts", "Черновики", "Черновик", "Save draft")
+        /** Confirmation dialogs after Post (audience "Everyone", etc.); never the "Change" button next to it. */
+        private val CONFIRM = listOf("Confirm", "Подтвердить", "Подтверждаю")
         private val POST_NOW = listOf("Post now", "Опубликовать сейчас", "Всё равно опубликовать", "Все равно опубликовать")
 
         private val queue = ConcurrentLinkedQueue<Pending>()

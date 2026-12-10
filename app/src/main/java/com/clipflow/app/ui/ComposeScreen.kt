@@ -73,7 +73,8 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
     /** several finished clips from the clip maker, posted one after another */
     var batch by rememberSaveable { mutableStateOf(preset) }
     var intervalMin by rememberSaveable { mutableStateOf(60) }
-    var caption by rememberSaveable { mutableStateOf("") }
+    // Starts with the caption used last time, so it doesn't have to be found and typed again.
+    var caption by rememberSaveable { mutableStateOf(state.lastCaption) }
     var selected by rememberSaveable { mutableStateOf(state.accounts.map { it.openId }.take(1)) }
     var whenMs by rememberSaveable { mutableLongStateOf(0L) } // 0 = right away
 
@@ -194,6 +195,7 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
                     }
                 }
                 store.addClips(clips)
+                store.update { it.copy(lastCaption = caption.trim()) }
                 clips.forEach { UploadWorker.schedule(ctx, it) }
                 onClose()
             },
