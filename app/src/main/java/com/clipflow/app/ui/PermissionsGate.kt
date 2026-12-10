@@ -86,7 +86,9 @@ private fun needs(requestNotifications: () -> Unit): List<Need> = buildList {
     add(
         Need(
             "a11y", "Автопубликация (Спец. возможности)",
-            "Чтобы Clipflow сам открывал TikTok, переключал аккаунты и нажимал «Опубликовать». Найдите «Clipflow» в списке и включите.",
+            "Чтобы Clipflow сам открывал TikTok, переключал аккаунты и нажимал «Опубликовать». Найдите «Clipflow» в списке " +
+                "(на Samsung: Установленные приложения) и включите. Если переключатель серый: Настройки → Приложения → Clipflow → ⋮ → " +
+                "«Разрешить ограниченные настройки», затем снова сюда.",
             { AutoPostService.isEnabled(it) },
         ) { launch(it, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
     )
