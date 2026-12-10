@@ -70,21 +70,27 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
     val store = ClipflowApp.instance.store
     var videoUri by rememberSaveable { mutableStateOf<String?>(null) }
     var fileName by rememberSaveable { mutableStateOf("") }
-    /** several finished clips from the clip maker, posted one after another */
+    /** several videos (picked here or sent from the clip maker), posted one after another */
     var batch by rememberSaveable { mutableStateOf(preset) }
+    var batchNames by rememberSaveable { mutableStateOf(preset.map { Uri.parse(it).lastPathSegment ?: "clip.mp4" }) }
     var intervalMin by rememberSaveable { mutableStateOf(60) }
     // Starts with the caption used last time, so it doesn't have to be found and typed again.
     var caption by rememberSaveable { mutableStateOf(state.lastCaption) }
     var selected by rememberSaveable { mutableStateOf(state.accounts.map { it.openId }.take(1)) }
     var whenMs by rememberSaveable { mutableLongStateOf(0L) } // 0 = right away
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) {
-            runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            videoUri = uri.toString()
-            batch = emptyList()
-            fileName = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "video.mp4"
+    fun nameOf(uri: Uri) = ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "video.mp4"
+    // Several videos at once from the gallery; one picked = the usual single post.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(30)) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        uris.forEach { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        if (uris.size == 1) {
+            videoUri = uris[0].toString(); fileName = nameOf(uris[0])
+            batch = emptyList(); batchNames = emptyList()
+        } else {
+            videoUri = null
+            batch = uris.map { it.toString() }; batchNames = uris.map { nameOf(it) }
         }
     }
 
@@ -109,15 +115,16 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
                 Spacer(Modifier.height(10.dp))
                 Text(
                     when {
-                        batch.size > 1 -> "Клипов из нарезки: ${batch.size}"
-                        batch.size == 1 -> Uri.parse(batch[0]).lastPathSegment ?: "клип"
+                        batch.size > 1 -> "Видео выбрано: ${batch.size}"
+                        batch.size == 1 -> batchNames.firstOrNull() ?: "клип"
                         videoUri == null -> "Выбрать видео"
                         else -> fileName
                     },
                     color = C.Text, fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    if (videoUri == null && batch.isEmpty()) "MP4 · вертикальное лучше всего" else "Нажмите, чтобы выбрать другое",
+                    if (videoUri == null && batch.isEmpty()) "Можно сразу несколько · вертикальные лучше всего"
+                    else "Нажмите, чтобы выбрать другие",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
@@ -166,9 +173,9 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
                 )
             }
             if (batch.size > 1) {
-                Text("Между клипами", style = MaterialTheme.typography.bodySmall)
+                Text("Интервал между видео", style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0, 30, 60, 120, 240).forEach { m ->
+                    listOf(0, 10, 15, 30, 60, 120, 180, 240, 360).forEach { m ->
                         FilterChip(
                             selected = intervalMin == m, onClick = { intervalMin = m },
                             label = { Text(if (m == 0) "сразу все" else if (m < 60) "$m мин" else "${m / 60} ч") },
@@ -176,6 +183,15 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
                         )
                     }
                 }
+                // What the schedule will look like.
+                val start = if (whenMs == 0L) System.currentTimeMillis() else whenMs
+                val fmt = SimpleDateFormat("d MMM, HH:mm", Locale("ru"))
+                val last = start + (batch.size - 1) * intervalMin * 60_000L
+                Text(
+                    if (intervalMin == 0) "Все ${batch.size} видео — ${fmt.format(Date(start))}"
+                    else "Первое — ${fmt.format(Date(start))}, последнее — ${fmt.format(Date(last))}",
+                    style = MaterialTheme.typography.bodySmall, color = C.Lime,
+                )
             }
             Text(
                 "В назначенное время придёт уведомление: нажмите его — ролик откроется в приложении TikTok, " +
@@ -187,7 +203,7 @@ fun ComposeScreen(state: AppState, preset: List<String> = emptyList(), onClose: 
         Button(
             onClick = {
                 val at = if (whenMs == 0L) System.currentTimeMillis() else whenMs
-                val videos = if (batch.isNotEmpty()) batch.map { it to (Uri.parse(it).lastPathSegment ?: "clip.mp4") }
+                val videos = if (batch.isNotEmpty()) batch.mapIndexed { i, u -> u to (batchNames.getOrNull(i) ?: "clip.mp4") }
                 else listOf(videoUri!! to fileName)
                 val clips = videos.flatMapIndexed { k, (uri, name) ->
                     selected.map { openId ->
