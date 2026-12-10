@@ -490,7 +490,8 @@ class AutoPostService : AccessibilityService() {
             if (busy || !n.isVisibleToUser) return@walk
             val t = (n.text ?: n.contentDescription)?.toString()?.lowercase() ?: return@walk
             if (t.length > 300) return@walk
-            busy = UPLOAD_WORDS.any { it in t } || UPLOAD_PERCENT.containsMatchIn(t)
+            // A bare "95%" is the progress on the new video's tile in the profile grid.
+            busy = UPLOAD_WORDS.any { it in t } || UPLOAD_PERCENT.containsMatchIn(t) || BARE_PERCENT.matches(t.trim())
         }
         return busy
     }
@@ -606,6 +607,7 @@ class AutoPostService : AccessibilityService() {
             "uploading", "still posting", "подождите", "дождитесь", "загружается", "загрузка видео",
             "публикуется", "идёт публикация", "идет публикация", "пока видео",
         )
+        private val BARE_PERCENT = Regex("^\\d{1,3}\\s?%$")
         private val UPLOAD_PERCENT = Regex("(post|upload|публик|загруз)[^\\n]{0,20}\\d{1,3}\\s?%")
         private val ENTER_KEY = listOf("Enter", "Ввод", "OK", "ОК", "Готово", "Done")
         private val DISMISS = listOf("OK", "ОК", "Ok", "Got it", "Понятно", "Хорошо")
