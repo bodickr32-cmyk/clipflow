@@ -40,6 +40,8 @@ object BannerInsert {
          * not reached by the fill, so they stay. When set, [key] is not used.
          */
         val mask: File? = null,
+        /** the plain background colour, for the frame-by-frame removal in the mask's "sometimes empty" zone */
+        val maskBg: Int? = null,
     )
 
     /** Copies the banner next to the clips (ffmpeg needs a file path) and analyses it. */
@@ -55,7 +57,7 @@ object BannerInsert {
             r.setDataSource(file.path)
             val durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
             if (durMs <= 0) throw IllegalStateException("Видео-баннер не читается")
-            val frames = listOf(0.15, 0.4, 0.65, 0.9).mapNotNull { f ->
+            val frames = listOf(0.05, 0.18, 0.31, 0.44, 0.57, 0.7, 0.83, 0.95).mapNotNull { f ->
                 r.getFrameAtTime((durMs * f * 1000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?.copy(Bitmap.Config.ARGB_8888, false)
             }
@@ -66,7 +68,7 @@ object BannerInsert {
             val crop = if (bg == null) null else borderCrop(frames, bg)
             val chroma = bg != null && isChromaScreen(bg)
             val mask = if (bg != null && !chroma) edgeMask(ctx, frames, bg, file) else null
-            Prepared(file, min(durMs / 1000.0, MAX_SEC), hasAudio(file), crop, bg.takeIf { chroma }, 0.28f, mask)
+            Prepared(file, min(durMs / 1000.0, MAX_SEC), hasAudio(file), crop, bg.takeIf { chroma }, 0.28f, mask, bg.takeIf { mask != null })
         } finally {
             r.release()
         }
@@ -76,32 +78,51 @@ object BannerInsert {
      * Background = pixels of the background colour in every sampled frame that are connected to the edge
      * of the banner. Returns a PNG mask (same size as the frames) or null if nothing would go.
      */
+    /**
+     * Three-zone mask, grey PNG the size of the frames:
+     *  - black (0): background in every sampled frame, reached from the banner's edge → always transparent;
+     *  - grey (128): reached from the edge through pixels that are background in at least one frame
+     *    (something animates in there, e.g. tiles sliding in) → removed frame by frame by colour;
+     *  - white (255): everything else, i.e. the banner itself → always kept, dark parts included.
+     * Returns null if there is hardly any background.
+     */
     private fun edgeMask(ctx: Context, frames: List<Bitmap>, bg: Int, file: File): File? {
         val w = frames[0].width; val h = frames[0].height
         if (frames.any { it.width != w || it.height != h }) return null
-        val isBg = BooleanArray(w * h) { true }
+        val allBg = BooleanArray(w * h) { true }
+        val anyBg = BooleanArray(w * h)
         val px = IntArray(w * h)
         for (f in frames) {
             f.getPixels(px, 0, w, 0, 0, w, h)
-            for (i in px.indices) if (isBg[i] && dist(px[i], bg) >= 45) isBg[i] = false
+            for (i in px.indices) {
+                val b = dist(px[i], bg) < 45
+                if (b) anyBg[i] = true else allBg[i] = false
+            }
         }
-        val out = BooleanArray(w * h) // true = transparent
+        val zone = ByteArray(w * h) // 0 = keep, 1 = always transparent, 2 = sometimes empty
         val stack = IntArray(w * h)
-        var sp = 0
-        fun seed(i: Int) { if (isBg[i] && !out[i]) { out[i] = true; stack[sp++] = i } }
-        for (x in 0 until w) { seed(x); seed((h - 1) * w + x) }
-        for (y in 0 until h) { seed(y * w); seed(y * w + w - 1) }
-        var count = 0
-        while (sp > 0) {
-            val i = stack[--sp]; count++
-            val x = i % w; val y = i / w
-            if (x > 0) seed(i - 1)
-            if (x < w - 1) seed(i + 1)
-            if (y > 0) seed(i - w)
-            if (y < h - 1) seed(i + w)
+        fun fill(passable: BooleanArray, mark: Byte): Int {
+            var sp = 0
+            fun seed(i: Int) { if (passable[i] && zone[i] == 0.toByte()) { zone[i] = mark; stack[sp++] = i } }
+            // start from the edges and from what an earlier pass already opened up
+            for (x in 0 until w) { seed(x); seed((h - 1) * w + x) }
+            for (y in 0 until h) { seed(y * w); seed(y * w + w - 1) }
+            if (mark == 2.toByte()) for (i in zone.indices) if (zone[i] == 1.toByte()) stack[sp++] = i
+            var count = 0
+            while (sp > 0) {
+                val i = stack[--sp]; count++
+                val x = i % w
+                if (x > 0) seed(i - 1)
+                if (x < w - 1) seed(i + 1)
+                if (i >= w) seed(i - w)
+                if (i < w * (h - 1)) seed(i + w)
+            }
+            return count
         }
-        if (count < w * h / 50) return null // hardly any background: leave the banner as it is
-        for (i in px.indices) px[i] = if (out[i]) Color.BLACK else Color.WHITE
+        val always = fill(allBg, 1)
+        if (always < w * h / 50) return null // hardly any background: leave the banner as it is
+        fill(anyBg, 2)
+        for (i in px.indices) px[i] = when (zone[i].toInt()) { 1 -> Color.BLACK; 2 -> Color.rgb(128, 128, 128); else -> Color.WHITE }
         val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
         val m = File(ctx.cacheDir, file.nameWithoutExtension + "_mask.png")
         m.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -300,9 +321,13 @@ object BannerInsert {
             if (ms != null) {
                 val (mw, mh) = ms
                 // the mask is cut out of the banner's own frames, so scale the video to exactly its size
-                append("[$bannerIn:v]fps=$fps,setpts=PTS-STARTPTS,scale=$mw:$mh,format=yuv420p[bv];")
-                append("[$maskIn:v]format=gray,scale=$mw:$mh,gblur=sigma=1.2[mk];") // soft 1-2 px edge
-                append("[bv][mk]alphamerge")
+                val key = "0x%06X".format((b.maskBg ?: 0) and 0xFFFFFF)
+                append("[$bannerIn:v]fps=$fps,setpts=PTS-STARTPTS,scale=$mw:$mh,format=yuv420p,split[bv][bk];")
+                // per-frame removal of the background colour, used only in the mask's grey zone
+                append("[bk]format=rgb24,colorkey=$key:0.09:0.03,format=rgba,alphaextract,format=gray[ka];")
+                append("[$maskIn:v]format=gray,scale=$mw:$mh:flags=neighbor[mk];")
+                append("[mk][ka]blend=all_expr='if(lt(A,64),0,if(gt(A,192),255,B))',gblur=sigma=1.2[al];") // soft edge
+                append("[bv][al]alphamerge")
             } else {
                 append("[$bannerIn:v]fps=$fps,setpts=PTS-STARTPTS")
             }
