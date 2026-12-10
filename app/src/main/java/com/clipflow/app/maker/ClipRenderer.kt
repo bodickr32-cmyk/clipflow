@@ -10,11 +10,14 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.GaussianBlurWithFrameOverlaid
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
@@ -69,6 +72,8 @@ object ClipRenderer {
             .build()
 
         val effects = mutableListOf<Effect>()
+        // Never above the chosen rate (drops frames evenly); a 30 fps source stays 30 at the 60 setting.
+        effects += FrameDropEffect.createDefaultFrameDropEffect(settings.fps.toFloat())
         val landscape = srcW > 0 && srcH > 0 && srcW.toFloat() / srcH > W.toFloat() / H + 0.01f
         if (settings.layout == ClipLayout.BLUR && landscape) {
             // Stretch to 9:16, blur it as the background, and draw the frame on top at its real proportions.
@@ -101,7 +106,12 @@ object ClipRenderer {
                     main.postDelayed(this, 400)
                 }
             }
+            val encoders = DefaultEncoderFactory.Builder(ctx)
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(settings.quality.bitrate).build())
+                .setEnableFallback(true)
+                .build()
             transformer = Transformer.Builder(ctx)
+                .setEncoderFactory(encoders)
                 .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setAudioMimeType(MimeTypes.AUDIO_AAC)
                 .addListener(object : Transformer.Listener {

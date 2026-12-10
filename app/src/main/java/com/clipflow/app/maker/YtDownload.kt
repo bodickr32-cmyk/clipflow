@@ -26,7 +26,11 @@ object YtDownload {
     private fun updateOnce(ctx: Context) {
         if (updated) return
         updated = true
-        runCatching { YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE) }
+        // Never let a slow GitHub hold up a download: give the update 20 s, then go on with the bundled yt-dlp.
+        val t = Thread { runCatching { YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE) } }
+        t.isDaemon = true
+        t.start()
+        t.join(20_000)
     }
 
     fun cancel(processId: String) = runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }

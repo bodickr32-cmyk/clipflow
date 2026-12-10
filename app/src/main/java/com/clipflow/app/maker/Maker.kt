@@ -187,6 +187,10 @@ object Maker {
         if (ordered.isEmpty()) throw IllegalStateException("Новых моментов не осталось — добавьте другое видео")
 
         val banner = withContext(Dispatchers.IO) { ClipRenderer.loadBanner(ctx, settings.bannerUri) }
+        val videoBanner = if (settings.bannerVideoUri.isBlank()) null else {
+            stage = "Готовлю видео-баннер"
+            BannerInsert.prepare(ctx, settings.bannerVideoUri)
+        }
         val dir = clipsDir(ctx)
         for ((n, pair) in ordered.withIndex()) {
             val (s, start) = pair
@@ -194,7 +198,21 @@ object Maker {
             progress = 0f
             val end = (start + lenMs).coerceAtMost(s.durationMs)
             val out = File(dir, "clip_%04d.mp4".format(nextNumber(dir)))
-            ClipRenderer.render(ctx, Uri.parse(s.uri), s.width, s.height, start, end, settings, banner, out) { progress = it }
+            ClipRenderer.render(ctx, Uri.parse(s.uri), s.width, s.height, start, end, settings, banner, out) {
+                progress = if (videoBanner == null) it else it * 0.5f
+            }
+            if (videoBanner != null) {
+                stage = "Клип ${n + 1} из ${ordered.size} · вставляю баннер"
+                progress = 0.6f
+                try {
+                    BannerInsert.apply(ctx, out, videoBanner, settings)
+                } catch (e: CancellationException) {
+                    out.delete(); throw e
+                } catch (e: Exception) {
+                    out.delete()
+                    throw IllegalStateException("Видео-баннер: ${e.message}")
+                }
+            }
             store.update { st ->
                 st.copy(sources = st.sources.map { if (it.id == s.id) it.copy(used = it.used + start) else it })
             }

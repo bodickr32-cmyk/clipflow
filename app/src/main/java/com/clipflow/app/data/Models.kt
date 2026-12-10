@@ -94,16 +94,34 @@ enum class ClipLayout { CROP, BLUR }
 @Serializable
 enum class BannerPos { TOP, BOTTOM }
 
+/** Output quality: hardware encoder bitrate (Media3 / MediaCodec) and x264 CRF for the software fallback. */
+@Serializable
+enum class ClipQuality(val label: String, val bitrate: Int, val crf: Int) {
+    NORMAL("Обычное", 8_000_000, 21),
+    HIGH("Высокое", 14_000_000, 19),
+    MAX("Максимум", 24_000_000, 17),
+}
+
 @Serializable
 data class MakerSettings(
     val count: Int = 5,
     val lengthSec: Int = 20,
     val layout: ClipLayout = ClipLayout.BLUR,
+    /** 30 or 60: at 60 the source frame rate is kept (up to 60), at 30 extra frames are dropped */
+    val fps: Int = 30,
+    val quality: ClipQuality = ClipQuality.HIGH,
     /** content:// uri of a PNG banner drawn over every clip, or "" for none */
     val bannerUri: String = "",
     val bannerPos: BannerPos = BannerPos.BOTTOM,
     /** banner width as a share of the clip width */
     val bannerWidth: Float = 0.8f,
+    /**
+     * Video banner (content:// uri, "" = none): the clip freezes and blurs at [bannerAt] (0..1 of its length),
+     * the banner plays in the middle with its sound — background keyed out, empty borders cropped.
+     */
+    val bannerVideoUri: String = "",
+    val bannerAt: Float = 0.5f,
+    val bannerVideoWidth: Float = 0.9f,
     /** YouTube search: last query, only Creative Commons videos, shortest video worth cutting (minutes) */
     val searchQuery: String = "",
     val ccOnly: Boolean = true,

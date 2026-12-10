@@ -70,6 +70,7 @@ import com.clipflow.app.ClipflowApp
 import com.clipflow.app.data.AppState
 import com.clipflow.app.data.BannerPos
 import com.clipflow.app.data.ClipLayout
+import com.clipflow.app.data.ClipQuality
 import com.clipflow.app.data.MakerSettings
 import com.clipflow.app.data.Source
 import com.clipflow.app.maker.Maker
@@ -177,6 +178,21 @@ private fun SearchCard(state: AppState) {
                 }
             }
         }
+        if (Maker.busy) {
+            // Busy with another job (download / cutting): say so here, not only in the card further down.
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(C.Bg).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(Maker.stage.ifBlank { "Работаю…" }, style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(progress = { Maker.progress }, modifier = Modifier.fillMaxWidth(), color = C.Lime, trackColor = C.Surface2)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Кнопки ниже заработают, когда это закончится.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { Maker.cancel() }) { Text("Остановить", color = C.Red) }
+                }
+            }
+        }
+        Maker.error?.let { Text(it, color = C.Red, style = MaterialTheme.typography.bodySmall) }
         if (found.isNotEmpty()) {
             OutlinedButton(
                 onClick = { Maker.downloadFound(ctx, found.filter { it.id in picked }); picked = emptySet() },
@@ -294,9 +310,14 @@ private fun SettingsCard(m: MakerSettings) {
         Chips(ClipLayout.entries, m.layout, { if (it == ClipLayout.BLUR) "Весь кадр + размытый фон" else "Кроп по центру" }) { v ->
             set { it.copy(layout = v) }
         }
+        Text("FPS", style = MaterialTheme.typography.bodySmall)
+        Chips(listOf(30, 60), m.fps, { if (it == 60) "60 (если есть в исходнике)" else "30" }) { v -> set { it.copy(fps = v) } }
+        Text("Качество", style = MaterialTheme.typography.bodySmall)
+        Chips(ClipQuality.entries, m.quality, { "${it.label} · ${it.bitrate / 1_000_000} Мбит/с" }) { v -> set { it.copy(quality = v) } }
+        VideoBannerRow(m) { change -> set(change) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Баннер", style = MaterialTheme.typography.bodySmall)
+                Text("Картинка поверх всего клипа (PNG)", style = MaterialTheme.typography.bodySmall)
                 Text(if (m.bannerUri.isBlank()) "нет" else "картинка выбрана", color = if (m.bannerUri.isBlank()) C.Muted else C.Lime)
             }
             OutlinedButton(onClick = { banner.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text(if (m.bannerUri.isBlank()) "Выбрать" else "Заменить") }
@@ -308,6 +329,49 @@ private fun SettingsCard(m: MakerSettings) {
             Chips(BannerPos.entries, m.bannerPos, { if (it == BannerPos.TOP) "Сверху" else "Снизу" }) { v -> set { it.copy(bannerPos = v) } }
             Text("PNG с прозрачным фоном смотрится лучше всего.", style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+/** Video banner insert: pick a video, where in the clip it goes, how wide. */
+@Composable
+private fun VideoBannerRow(m: MakerSettings, set: ((MakerSettings) -> MakerSettings) -> Unit) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                ClipflowApp.instance.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            set { it.copy(bannerVideoUri = uri.toString()) }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Видео-баннер (вставка)", style = MaterialTheme.typography.bodySmall)
+            Text(
+                if (m.bannerVideoUri.isBlank()) "нет" else "видео выбрано",
+                color = if (m.bannerVideoUri.isBlank()) C.Muted else C.Lime,
+            )
+        }
+        OutlinedButton(onClick = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }) {
+            Text(if (m.bannerVideoUri.isBlank()) "Выбрать" else "Заменить")
+        }
+        if (m.bannerVideoUri.isNotBlank()) {
+            IconButton(onClick = { set { it.copy(bannerVideoUri = "") } }) {
+                Icon(Icons.Rounded.Close, contentDescription = "Убрать видео-баннер", tint = C.Muted)
+            }
+        }
+    }
+    if (m.bannerVideoUri.isNotBlank()) {
+        Text("Когда вставлять", style = MaterialTheme.typography.bodySmall)
+        Chips(listOf(0.25f, 0.5f, 0.75f), m.bannerAt, {
+            when (it) { 0.25f -> "в начале"; 0.5f -> "в середине"; else -> "ближе к концу" }
+        }) { v -> set { it.copy(bannerAt = v) } }
+        Text("Ширина", style = MaterialTheme.typography.bodySmall)
+        Chips(listOf(0.7f, 0.9f, 1f), m.bannerVideoWidth, { "${(it * 100).toInt()}%" }) { v -> set { it.copy(bannerVideoWidth = v) } }
+        Text(
+            "Клип замрёт и размоется, по центру пойдёт баннер со своим звуком (до 10 с). " +
+                "Однотонный фон (зелёнка, чёрный, белый) и пустые края уберутся сами.",
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 
