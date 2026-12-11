@@ -98,6 +98,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
                         store.updateClip(id) { it.copy(status = ClipStatus.IN_DRAFTS) }
                         store.upsertAccount(account.copy(uploads = account.uploads + 1))
                         notify(clip, "В черновиках ${account.displayName}: откройте TikTok, чтобы опубликовать")
+                        com.clipflow.app.net.Telegram.event("📥 В черновиках ${account.displayName}: откройте TikTok, чтобы опубликовать")
                         return@withContext Result.success()
                     }
                     "FAILED" -> throw IllegalStateException(reason ?: "TikTok отклонил видео")
@@ -109,6 +110,7 @@ class UploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx
             val msg = e.message ?: e.javaClass.simpleName
             store.updateClip(id) { it.copy(status = ClipStatus.FAILED, error = msg) }
             notify(clip, "Ошибка: $msg")
+            com.clipflow.app.net.Telegram.event("❌ ${store.account(clip.accountOpenId)?.displayName ?: ""}: $msg")
             Result.failure()
         }
     }

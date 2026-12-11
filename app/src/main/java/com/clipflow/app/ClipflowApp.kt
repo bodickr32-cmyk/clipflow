@@ -21,6 +21,7 @@ class ClipflowApp : Application() {
         val now = System.currentTimeMillis()
         store.current.clips.filter { it.status == com.clipflow.app.data.ClipStatus.QUEUED && it.scheduledAt > now }
             .forEach { com.clipflow.app.work.PostAlarm.set(this, it) }
+        com.clipflow.app.work.TelegramService.apply(this)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL_UPLOADS, "Публикации", NotificationManager.IMPORTANCE_HIGH)
         )

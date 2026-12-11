@@ -35,7 +35,7 @@ class AutopilotWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
         val app = ClipflowApp.instance
         val store = app.store
         val s = store.current.maker
-        if (!s.autoEnabled) return Result.success()
+        if (!s.autoEnabled && !inputData.getBoolean(KEY_FORCE, false)) return Result.success()
         if (s.searchQuery.isBlank()) { note("Автопилот: не задан поисковый запрос во вкладке «Нарезка»"); return Result.success() }
         val accounts = store.current.accounts
             .filter { s.autoAccounts.isEmpty() || it.openId in s.autoAccounts }
@@ -83,6 +83,7 @@ class AutopilotWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
     }
 
     private fun note(text: String) {
+        com.clipflow.app.net.Telegram.event(text)
         if (ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) return
@@ -98,6 +99,8 @@ class AutopilotWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(
 
     companion object {
         private const val NAME = "autopilot"
+        /** one-off run asked for from the Telegram bot, even with the schedule off */
+        const val KEY_FORCE = "force"
         private const val NOTE_WORK = 7301
         private const val NOTE_RESULT = 7302
 

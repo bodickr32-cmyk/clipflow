@@ -64,6 +64,7 @@ fun SettingsScreen(state: AppState) {
         Text("Настройки", style = MaterialTheme.typography.headlineMedium)
         AutoPostCard()
         UnlockCard()
+        TelegramCard(state)
         OutlinedButton(onClick = { Permissions.showAgain.value = true }, modifier = Modifier.fillMaxWidth()) {
             Text("Проверить разрешения")
         }
@@ -130,6 +131,101 @@ private fun AutoPostCard() {
                 "На заблокированном телефоне Clipflow сам включит экран и введёт PIN, если он указан ниже.",
             style = MaterialTheme.typography.bodySmall,
         )
+    }
+}
+
+/** The user's own Telegram bot: token, pairing, notifications. */
+@Composable
+private fun TelegramCard(state: AppState) {
+    val ctx = LocalContext.current
+    val store = ClipflowApp.instance.store
+    val tg = state.telegram
+    val scope = rememberCoroutineScope()
+    var token by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(C.Surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Telegram-бот", fontWeight = FontWeight.SemiBold)
+        when {
+            !tg.enabled || tg.token.isBlank() -> {
+                Text(
+                    "Бот присылает уведомления о публикациях и ошибках и принимает команды: очередь, повтор ошибок, " +
+                        "автопилот. Ещё ему можно прислать видео, и он поставит его в очередь. Работает прямо с телефона, сервер не нужен.\n\n" +
+                        "1. В Telegram откройте @BotFather → /newbot, придумайте имя.\n2. Скопируйте токен, который он пришлёт, и вставьте сюда.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Field(token, { token = it.trim(); msg = null }, "Токен бота", Modifier.fillMaxWidth(), secret = true)
+                Button(
+                    enabled = !busy && token.contains(':'),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) {
+                                runCatching { com.clipflow.app.net.Telegram.call(token, "getMe") }
+                            }
+                            busy = false
+                            r.onSuccess { me ->
+                                val name = (me as kotlinx.serialization.json.JsonObject)["username"]
+                                    ?.let { (it as kotlinx.serialization.json.JsonPrimitive).content }.orEmpty()
+                                val code = (100000..999999).random().toString()
+                                store.update {
+                                    it.copy(telegram = com.clipflow.app.data.TelegramSettings(
+                                        enabled = true, token = token, botName = name, pairCode = code,
+                                    ))
+                                }
+                                token = ""
+                                com.clipflow.app.work.TelegramService.apply(ctx)
+                            }.onFailure { msg = "Не подошёл токен: ${it.message}" }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = C.Lime, contentColor = C.Bg),
+                ) { Text(if (busy) "Проверяю…" else "Подключить", fontWeight = FontWeight.Bold) }
+            }
+            tg.chatId == 0L -> {
+                Text("Бот @${tg.botName} подключён. Осталось привязать его к вам: откройте бота и нажмите «Start» " +
+                    "(или отправьте ему /start ${tg.pairCode}).", style = MaterialTheme.typography.bodySmall)
+                Button(
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/${tg.botName}?start=${tg.pairCode}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = C.Lime, contentColor = C.Bg),
+                ) { Text("Открыть бота", fontWeight = FontWeight.Bold) }
+            }
+            else -> {
+                Text("Бот @${tg.botName} привязан", style = MaterialTheme.typography.bodySmall, color = C.Lime)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Уведомления о публикациях", Modifier.weight(1f))
+                    Switch(
+                        checked = tg.notify,
+                        onCheckedChange = { v -> store.update { it.copy(telegram = it.telegram.copy(notify = v)) } },
+                        colors = SwitchDefaults.colors(checkedTrackColor = C.Lime, checkedThumbColor = C.Bg),
+                    )
+                }
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        msg = withContext(Dispatchers.IO) {
+                            runCatching { com.clipflow.app.net.Telegram.send("Clipflow на связи 👋 /help: что я умею") }
+                                .fold({ "Отправил тестовое сообщение" }, { "Ошибка: ${it.message}" })
+                        }
+                    }
+                }) { Text("Проверить") }
+            }
+        }
+        if (tg.enabled && tg.token.isNotBlank()) {
+            if (tg.lastError.isNotBlank()) Text("Последняя ошибка связи: ${tg.lastError}. Если Telegram заблокирован, включите прокси ниже.",
+                style = MaterialTheme.typography.bodySmall, color = C.Muted)
+            OutlinedButton(onClick = {
+                store.update { it.copy(telegram = com.clipflow.app.data.TelegramSettings()) }
+                com.clipflow.app.work.TelegramService.apply(ctx)
+            }) { Text("Отключить бота") }
+        }
+        msg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }
 

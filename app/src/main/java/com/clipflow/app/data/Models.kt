@@ -138,6 +138,22 @@ data class MakerSettings(
     val autoTake: Int = 2,
 )
 
+/** The user's own Telegram bot (made with @BotFather): notifications and remote control. */
+@Serializable
+data class TelegramSettings(
+    val enabled: Boolean = false,
+    val token: String = "",
+    /** bot @username, from getMe */
+    val botName: String = "",
+    /** the owner's chat; 0 = not paired yet */
+    val chatId: Long = 0,
+    /** code the owner sends as "/start <code>" to pair */
+    val pairCode: String = "",
+    /** send published / failed / autopilot messages */
+    val notify: Boolean = true,
+    val lastError: String = "",
+)
+
 @Serializable
 data class AppState(
     val accounts: List<Account> = emptyList(),
@@ -148,4 +164,5 @@ data class AppState(
     val maker: MakerSettings = MakerSettings(),
     /** the caption used last time, offered again for the next post */
     val lastCaption: String = "",
+    val telegram: TelegramSettings = TelegramSettings(),
 )

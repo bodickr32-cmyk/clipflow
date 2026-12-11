@@ -201,6 +201,9 @@ class AutoPostService : AccessibilityService() {
         main.removeCallbacks(tick)
         val store = ClipflowApp.instance.store
         store.updateClip(p.clipId) { it.copy(status = status, error = error) }
+        val who = p.handle?.let { "@$it" } ?: "TikTok"
+        if (status == ClipStatus.PUBLISHED) com.clipflow.app.net.Telegram.event("✅ Выложено в $who")
+        else if (error != null) com.clipflow.app.net.Telegram.event("❌ Не удалось выложить в $who\n$error")
         if (status == ClipStatus.PUBLISHED) {
             store.clip(p.clipId)?.accountOpenId?.let(store::account)?.let { store.upsertAccount(it.copy(uploads = it.uploads + 1)) }
         } else if (error != null) {
