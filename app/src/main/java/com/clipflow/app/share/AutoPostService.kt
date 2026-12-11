@@ -43,6 +43,16 @@ class AutoPostService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // TikTok says some things only in a toast ("wait until your video is uploaded"): not in the window
+        // tree, so keep the last one.
+        if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+            event.packageName?.toString() in PostActivity.TIKTOK_PACKAGES &&
+            event.parcelableData !is android.app.Notification
+        ) {
+            event.text.joinToString(" ").trim().takeIf { it.isNotEmpty() }?.let {
+                lastToast = it; lastToastAt = System.currentTimeMillis()
+            }
+        }
         if (active == null) return
         main.removeCallbacks(tick)
         main.postDelayed(tick, 400)
@@ -68,6 +78,10 @@ class AutoPostService : AccessibilityService() {
     }
 
     private fun go(p: Pending) { if (p.handle == null) share(p) else openTikTok(p) }
+
+    private var lastToast = ""
+    private var lastToastAt = 0L
+    private fun recentToast(ms: Long = 60_000L) = lastToast.takeIf { System.currentTimeMillis() - lastToastAt < ms }
 
     /** We unlocked the phone ourselves: lock it again once nothing is left to post. */
     private var unlockedByUs = false
@@ -218,8 +232,14 @@ class AutoPostService : AccessibilityService() {
     }
 
     private fun fail(p: Pending, why: String, root: AccessibilityNodeInfo?) {
-        val seen = root?.let { visibleLabels(it) }.orEmpty()
-        val tail = if (seen.isEmpty()) "" else "\nНа экране: " + seen.joinToString(" · ")
+        val pkg = root?.packageName?.toString()
+        val seen = root?.takeIf { pkg in PostActivity.TIKTOK_PACKAGES }?.let { visibleLabels(it) }.orEmpty()
+        val tail = when {
+            root == null -> "\nЭкран не читается (выключен или заблокирован?)"
+            pkg !in PostActivity.TIKTOK_PACKAGES -> "\nНа экране не TikTok, а $pkg"
+            seen.isEmpty() -> "\nНа экране TikTok без кнопок (загрузка или заставка)"
+            else -> "\nНа экране: " + seen.joinToString(" · ")
+        } + (recentToast()?.let { "\nTikTok сообщил: $it" } ?: "")
         finish(p, ClipStatus.FAILED, why + tail)
     }
 
@@ -261,7 +281,16 @@ class AutoPostService : AccessibilityService() {
             if (active === p) reschedule()
             return
         }
-        if (root == null || root.packageName?.toString() !in PostActivity.TIKTOK_PACKAGES) return reschedule()
+        if (root == null || root.packageName?.toString() !in PostActivity.TIKTOK_PACKAGES) {
+            // Before the post screen TikTok must be in front; if something else came up (or TikTok didn't
+            // open), open it again rather than waiting until "stuck".
+            if (p.stage == Stage.PROFILE && now - p.seenTikTok > 5000 && p.relaunches < 3) {
+                p.relaunches++; p.seenTikTok = now
+                openTikTok(p)
+            }
+            return reschedule()
+        }
+        p.seenTikTok = now
         if (now < p.waitUntil) return reschedule()
 
         // Switching accounts while TikTok still uploads the last video: it says "wait until it's uploaded".
@@ -269,7 +298,8 @@ class AutoPostService : AccessibilityService() {
         if (p.stage == Stage.PROFILE || p.stage == Stage.PICK || p.stage == Stage.MENU) {
             // Only matters when a switch is needed: on the right account the post can go ahead.
             val onTarget = p.stage == Stage.PROFILE && currentHandle(root)?.equals(p.handle, ignoreCase = true) == true
-            if (!onTarget && uploadBusy(root)) {
+            val toastBusy = recentToast(8000)?.lowercase()?.let { s -> UPLOAD_WORDS.any { it in s } } == true
+            if (!onTarget && (uploadBusy(root) || toastBusy)) {
                 if (p.uploadWaitMs > UPLOAD_WAIT_MAX) return fail(p, "TikTok слишком долго загружает предыдущее видео", root)
                 find(root, DISMISS)?.let { click(it) }
                 p.uploadWaitMs += UPLOAD_POLL
@@ -293,8 +323,27 @@ class AutoPostService : AccessibilityService() {
     private fun profileStep(p: Pending, root: AccessibilityNodeInfo) {
         val current = currentHandle(root)
         when {
-            current == null -> { find(root, PROFILE_TAB)?.let { click(it) }; p.pause(1200) }
+            current == null -> {
+                val tab = find(root, PROFILE_TAB)
+                if (tab != null) click(tab)
+                else if (System.currentTimeMillis() - p.stageSince > 8000 && p.backs < 2) {
+                    // No tab bar for a while: a pop-up over TikTok (promo, tutorial…). Back closes most.
+                    p.backs++; p.progress()
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+                p.pause(1200)
+            }
             current.equals(p.handle, ignoreCase = true) -> share(p)
+            p.picked -> {
+                // The account was tapped in the switcher but TikTok stayed on @current: it doesn't switch while
+                // it is still uploading the last video (and says so only in a toast). Wait and try again,
+                // without counting it as a failed switch.
+                p.picked = false
+                if (p.uploadWaitMs > UPLOAD_WAIT_MAX) return fail(p, "TikTok так и не переключился с @$current на @${p.handle}", root)
+                p.switchTries = (p.switchTries - 1).coerceAtLeast(0)
+                p.uploadWaitMs += REFUSED_WAIT
+                p.progress(); p.pause(REFUSED_WAIT)
+            }
             p.switchTries >= 4 -> fail(p, "В TikTok открыт @$current, не удалось переключиться на @${p.handle} — переключитесь вручную", root)
             else -> {
                 p.switchTries++
@@ -363,6 +412,7 @@ class AutoPostService : AccessibilityService() {
         val target = findAccount(root, p.handle!!)
         if (target != null) {
             click(target)
+            p.picked = true
             p.moveTo(Stage.PROFILE)
             p.pause(3000) // switching reloads TikTok
         } else if (System.currentTimeMillis() - p.stageSince > 4000) {
@@ -593,6 +643,12 @@ class AutoPostService : AccessibilityService() {
         var resume: Stage? = null
         var unlockSince = 0L
         var wakeAgain = false
+        /** an account in TikTok's switcher was tapped; if the profile still shows the old one, TikTok refused */
+        var picked = false
+        /** last time TikTok was on screen, and how often we had to bring it back */
+        var seenTikTok = System.currentTimeMillis()
+        var relaunches = 0
+        var backs = 0
 
         fun moveTo(s: Stage) { stage = s; progress() }
         /** Something happened: reset the "stuck" timer. */
@@ -605,6 +661,7 @@ class AutoPostService : AccessibilityService() {
         private const val STALL_MS = 20_000L
         private const val UPLOAD_POLL = 5_000L
         private const val UPLOAD_WAIT_MAX = 10 * 60_000L
+        private const val REFUSED_WAIT = 10_000L
         private val UPLOAD_WORDS = listOf(
             "wait until", "until your video", "until the video", "video is uploading", "is being uploaded",
             "uploading", "still posting", "подождите", "дождитесь", "загружается", "загрузка видео",
