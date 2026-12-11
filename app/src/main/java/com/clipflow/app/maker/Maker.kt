@@ -79,10 +79,11 @@ object Maker {
     private suspend fun searchNow(ctx: Context): List<YtDownload.Found> {
         val m = store.current.maker
         if (m.searchQuery.isBlank()) throw IllegalStateException("Введите, что искать на YouTube")
-        val have = store.current.sources.map { it.title }.toSet()
+        // Already downloaded: compared by YouTube id (the file name keeps it; titles get characters replaced).
+        val have = store.current.sources.mapNotNull { ytId(it.uri) }.toSet()
         return withContext(Dispatchers.IO) {
             YtDownload.search(ctx, m.searchQuery, m.ccOnly, m.minMinutes * 60L, store.current.proxy)
-        }.filterNot { f -> have.any { it.startsWith(f.title.take(40)) } }
+        }.filterNot { it.id in have }
             .also { found = it }
     }
 
@@ -150,7 +151,28 @@ object Maker {
         addSource(ctx, uri, name.substringBeforeLast('.'))
     }
 
+    /** YouTube id kept in our downloads' file names ("title [id].mp4"), or null. */
+    private fun ytId(uri: String): String? =
+        Regex("\\[([A-Za-z0-9_-]{11})]\\.[A-Za-z0-9]+$").find(Uri.decode(uri))?.groupValues?.get(1)
+
+    /**
+     * One entry per file: the same video added twice (a repeat download lands in the same file) would be cut
+     * again at the same best moments. Merges duplicates, keeping all their used moments.
+     */
+    private fun dedupeSources() {
+        val s = store.current.sources
+        if (s.distinctBy { it.uri }.size == s.size) return
+        store.update { st ->
+            st.copy(sources = st.sources.groupBy { it.uri }.values.map { same ->
+                same.first().copy(used = same.flatMap { it.used }.distinct())
+            })
+        }
+        loudCache.keys.retainAll(store.current.sources.map { it.id }.toSet())
+    }
+
     private suspend fun addSource(ctx: Context, uri: Uri, title: String) {
+        dedupeSources()
+        if (store.current.sources.any { it.uri == uri.toString() }) return // already there
         val s = withContext(Dispatchers.IO) {
             val r = MediaMetadataRetriever()
             try {
@@ -184,6 +206,7 @@ object Maker {
     fun generate(ctx: Context, count: Int) = run("Ищу лучшие моменты") { makeClips(ctx, count) }
 
     private suspend fun makeClips(ctx: Context, count: Int): List<File> {
+        dedupeSources()
         val settings = store.current.maker
         val sources = store.current.sources
         if (sources.isEmpty()) throw IllegalStateException("Добавьте видео: ссылку YouTube или файл")
